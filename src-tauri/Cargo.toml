@@ -46,6 +46,10 @@ imageproc = { version = "0.27", default-features = false }
 sha2 = "0.10"
 rten = "0.28.0"
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# Latin/English OCR uses the same Rust inference runtime as XFeat.
+ocrs = { version = "=0.14.0", default-features = false, features = ["onnx"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
 # Text in pictures (Phase 13), read by the system's Vision framework.
@@ -60,6 +64,8 @@ keyring = { version = "3", features = ["windows-native"] }
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
 [dev-dependencies]
+# Exercise the portable backend on macOS too, without changing the system reader.
+ocrs = { version = "=0.14.0", default-features = false, features = ["onnx"] }
 tempfile = "3"
 wiremock = "0.6"
 # Encoders only to generate test barcodes.
@@ -74,6 +80,12 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.rten]
+opt-level = 3
+[profile.dev.package.ocrs]
+opt-level = 3
+[profile.dev.package.rten-imageproc]
+opt-level = 3
+[profile.dev.package.rten-sequence]
 opt-level = 3
 [profile.dev.package.rten-gemm]
 opt-level = 3

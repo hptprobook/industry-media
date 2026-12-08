@@ -31,6 +31,8 @@ jobs:
         with:
           workspaces: src-tauri
       - run: pnpm install --frozen-lockfile
+      - name: Verify bundled Windows OCR
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked artwork::ocr::portable --lib
       - run: pnpm tauri build --bundles nsis
       - uses: actions/upload-artifact@v7
         with:

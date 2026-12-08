@@ -39,7 +39,15 @@
     }
   },
   "bundle": {
-    "resources": ["resources/xfeat/LICENSE", "resources/xfeat/NOTICE.md"],
+    "resources": [
+      "resources/xfeat/LICENSE",
+      "resources/xfeat/NOTICE.md",
+      "resources/ocrs/LICENSE-APACHE.txt",
+      "resources/ocrs/LICENSE-MIT.txt",
+      "resources/ocrs/MODEL-LICENSE.txt",
+      "resources/ocrs/NOTICE.md",
+      "resources/ocrs/SHA256SUMS"
+    ],
     "active": true,
     "targets": "all",
     "icon": [

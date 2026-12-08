@@ -1,8 +1,11 @@
 //! Reads the text printed or engraved in a picture. macOS uses the system Vision framework;
-//! other systems have no reader yet, so their orders are matched by appearance only.
+//! other systems use bundled ocrs models for Latin/English text.
 
 use async_trait::async_trait;
 use image::DynamicImage;
+
+#[cfg(any(not(target_os = "macos"), test))]
+mod portable;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum OcrError {
@@ -46,12 +49,8 @@ impl TextReader for SystemTextReader {
 #[cfg(not(target_os = "macos"))]
 #[async_trait]
 impl TextReader for SystemTextReader {
-    fn available(&self) -> bool {
-        false
-    }
-
-    async fn read(&self, _images: Vec<DynamicImage>) -> Result<String, OcrError> {
-        Err(OcrError::Failed)
+    async fn read(&self, images: Vec<DynamicImage>) -> Result<String, OcrError> {
+        portable::read(images).await
     }
 }
 
