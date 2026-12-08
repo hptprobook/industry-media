@@ -1,0 +1,301 @@
+import { useRef, useState } from "react";
+import {
+  Button,
+  Card,
+  Empty,
+  Flex,
+  Image,
+  Pagination,
+  Spin,
+  Tag,
+  Typography,
+} from "antd";
+import dayjs from "dayjs";
+import { QueryError } from "../../components/QueryError";
+import { MediaPreview } from "../../components/MediaPreview";
+import {
+  useArtworkConfirm,
+  useArtworkConfirmAll,
+  useArtworkOrders,
+  useArtworkOverview,
+  useArtworkRemoveOrder,
+} from "../../hooks/queries";
+import type {
+  ArtworkConfirmAllInput,
+  ArtworkConfirmInput,
+  ArtworkOrderMatch,
+  ArtworkPhoto,
+} from "../../types/api";
+import { OrderMedia } from "./OrderMedia";
+import { ArtworkSyncPanel } from "./ArtworkSyncPanel";
+
+const PAGE_SIZE = 20;
+
+export function ArtworkPage() {
+  return (
+    <Flex vertical gap={16}>
+      <Typography.Title level={3} style={{ margin: 0 }}>
+        So artwork
+      </Typography.Title>
+      <ArtworkSyncPanel />
+      <OrderList />
+    </Flex>
+  );
+}
+
+function OrderList() {
+  const [page, setPage] = useState(1);
+  const orders = useArtworkOrders(PAGE_SIZE, (page - 1) * PAGE_SIZE);
+  const confirm = useArtworkConfirm();
+  const confirmAll = useArtworkConfirmAll();
+  const remove = useArtworkRemoveOrder();
+  const overview = useArtworkOverview().data;
+  const {
+    mediaReady = 0,
+    mediaFailed = 0,
+    mediaRead = 0,
+    mediaTotal = 0,
+  } = overview?.counts ?? {};
+  const syncing = overview?.syncing ?? false;
+  const readingText = syncing && mediaRead < mediaTotal;
+  const readingImages = syncing && mediaReady + mediaFailed < mediaTotal;
+  const total = orders.data?.total ?? 0;
+  const top = useRef<HTMLDivElement>(null);
+  const showPage = (next: number) => {
+    setPage(next);
+    // The pager is under 20 orders; the next page should start at its first one.
+    top.current?.scrollIntoView?.();
+  };
+  return (
+    <Flex ref={top} vertical gap={12}>
+      {orders.error && (
+        <QueryError error={orders.error} title="Không đọc được danh sách đơn" />
+      )}
+      {confirm.error && (
+        <QueryError error={confirm.error} title="Không lưu được lựa chọn" />
+      )}
+      {confirmAll.error && (
+        <QueryError error={confirmAll.error} title="Không lưu được lựa chọn" />
+      )}
+      {remove.error && (
+        <QueryError error={remove.error} title="Không bỏ được đơn" />
+      )}
+      {orders.isLoading && (
+        <Flex gap={8} align="center">
+          <Spin /> Đang so ảnh…
+        </Flex>
+      )}
+      {orders.data && total === 0 && (
+        <Empty description="Chưa có đơn. Bấm “Lấy đơn và so ảnh”." />
+      )}
+      {orders.data?.items.map((item) => (
+        <OrderCard
+          key={item.order.subBarcode}
+          item={item}
+          reading={
+            item.photos.some((p) => p.words.length > 0)
+              ? readingText
+              : readingImages
+          }
+          saving={confirm.isPending || confirmAll.isPending}
+          onAnswer={confirm.mutate}
+          onAnswerAll={confirmAll.mutate}
+          onRemove={remove.mutate}
+        />
+      ))}
+      {total > PAGE_SIZE && (
+        <Pagination
+          align="end"
+          current={page}
+          pageSize={PAGE_SIZE}
+          total={total}
+          showSizeChanger={false}
+          onChange={showPage}
+        />
+      )}
+    </Flex>
+  );
+}
+
+function OrderCard({
+  item,
+  reading,
+  saving,
+  onAnswer,
+  onAnswerAll,
+  onRemove,
+}: {
+  item: ArtworkOrderMatch;
+  reading: boolean;
+  saving: boolean;
+  onAnswer: (input: ArtworkConfirmInput) => void;
+  onAnswerAll: (input: ArtworkConfirmAllInput) => void;
+  onRemove: (code: string) => void;
+}) {
+  const { order, artwork, words } = item;
+  const byText = item.photos.some((p) => p.words.length > 0);
+  // The artwork has lettering but no photo shows it (often misread), so these are look-alikes.
+  const textMissed = !byText && words.length > 0;
+  const photos = item.photos;
+  const unanswered = photos.filter((p) => !p.confirmed);
+  const answerAll = () =>
+    onAnswerAll({
+      subBarcode: order.subBarcode,
+      picks: unanswered.map(({ mediaId, rank, similarity }) => ({
+        mediaId,
+        rank,
+        ...(similarity !== null && { similarity }),
+      })),
+    });
+  // The sub-barcode is only the key used to save a choice; people know an order by its Industry order id.
+  const code = order.pwOrderId ?? "";
+  return (
+    <Card
+      size="small"
+      className="artwork-order-card"
+      title={
+        <Flex gap={8} align="center" wrap>
+          {code ? (
+            <Typography.Text code copyable>
+              {code}
+            </Typography.Text>
+          ) : (
+            <Typography.Text type="secondary">Không có mã đơn</Typography.Text>
+          )}
+          {order.pinned && <Tag color="processing">Lấy theo mã</Tag>}
+        </Flex>
+      }
+      extra={
+        order.pinned && (
+          <Button size="small" onClick={() => onRemove(code)}>
+            Bỏ khỏi danh sách
+          </Button>
+        )
+      }
+    >
+      <div className="artwork-comparison">
+        <Flex vertical gap={8} className="artwork-reference">
+          <Typography.Text strong>Artwork</Typography.Text>
+          {artwork.length === 0 && (
+            <Typography.Text type="secondary">
+              Đơn chưa có artwork đọc được
+            </Typography.Text>
+          )}
+          {artwork.map((src, i) => (
+            <Image key={i} src={src} alt={`Artwork ${code} ${i + 1}`} />
+          ))}
+        </Flex>
+        <Flex vertical gap={8} className="artwork-candidates">
+          <Flex gap={12} align="center">
+            <Typography.Text strong>
+              {byText ? "Ảnh có chữ trên artwork" : "Ảnh khớp chi tiết"}
+            </Typography.Text>
+            {unanswered.length > 0 && (
+              <Button
+                size="small"
+                type="primary"
+                disabled={saving}
+                onClick={answerAll}
+              >
+                Khớp hết ({unanswered.length})
+              </Button>
+            )}
+          </Flex>
+          {textMissed && photos.length > 0 && (
+            <Typography.Text type="warning">
+              <Tag color="warning">Chưa khớp chữ</Tag>
+            </Typography.Text>
+          )}
+          {artwork.length > 0 && photos.length === 0 && (
+            <Typography.Text type="secondary">
+              {reading
+                ? "Đang quét, chưa có ảnh gợi ý cho đơn này"
+                : "Chưa có ảnh khớp chữ hoặc đủ điểm chi tiết"}
+            </Typography.Text>
+          )}
+          <Flex gap={12} wrap>
+            {photos.map((photo) => (
+              <PhotoTile
+                key={photo.mediaId}
+                photo={photo}
+                saving={saving}
+                onToggle={() =>
+                  onAnswer(
+                    photo.confirmed
+                      ? { mediaId: photo.mediaId }
+                      : {
+                          mediaId: photo.mediaId,
+                          subBarcode: order.subBarcode,
+                          rank: photo.rank,
+                          ...(photo.similarity !== null && {
+                            similarity: photo.similarity,
+                          }),
+                        },
+                  )
+                }
+              />
+            ))}
+          </Flex>
+        </Flex>
+      </div>
+      {code && <OrderMedia subBarcode={order.subBarcode} pwOrderId={code} />}
+    </Card>
+  );
+}
+
+function PhotoTile({
+  photo,
+  saving,
+  onToggle,
+}: {
+  photo: ArtworkPhoto;
+  saving: boolean;
+  onToggle: () => void;
+}) {
+  const {
+    mediaId,
+    rank,
+    words,
+    picture,
+    chatTitle,
+    messageDate,
+    mimeType,
+    caption,
+    confirmed,
+  } = photo;
+  const video = mimeType.startsWith("video/");
+  const evidence = words.length > 0 ? `“${words.join(" ")}”` : undefined;
+  return (
+    <Flex
+      vertical
+      gap={6}
+      className={`media-tile${confirmed ? " media-tile-selected" : ""}`}
+      style={{ width: 160 }}
+    >
+      <MediaPreview
+        mediaId={mediaId}
+        mimeType={mimeType}
+        picture={picture}
+        label={video ? `video ${rank}` : `Ảnh đã tải ${rank}`}
+        width={160}
+        height={160}
+      />
+      <Typography.Text
+        type="secondary"
+        ellipsis
+        title={`${chatTitle} ${caption}`}
+      >
+        #{rank} · {evidence && `${evidence} · `}
+        {dayjs(messageDate).format("DD/MM HH:mm")}
+        {video && " · video"}
+      </Typography.Text>
+      {confirmed && <Tag color="success">Đã chọn</Tag>}
+      {!!photo.detailMatches && (
+        <Tag color="blue">{photo.detailMatches} điểm khớp</Tag>
+      )}
+      <Button size="small" disabled={saving} onClick={onToggle}>
+        {confirmed ? "Bỏ chọn" : "Đúng ảnh đơn này"}
+      </Button>
+    </Flex>
+  );
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artwork-media"
+description = "Enables the artwork_media command without any pre-configured scope."
+commands.allow = ["artwork_media"]
+
+[[permission]]
+identifier = "deny-artwork-media"
+description = "Denies the artwork_media command without any pre-configured scope."
+commands.deny = ["artwork_media"]

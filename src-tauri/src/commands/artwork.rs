@@ -1,0 +1,254 @@
+//! Phase 13 commands: sync, fetch one order by code, list the orders with the photos that carry the words of their artwork
+//! (or resemble it when it has none), record the user's answer.
+//! Pictures go to the webview as data URLs. Nothing here writes to Industry.
+
+use std::path::PathBuf;
+
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+use crate::artwork::frames;
+use crate::artwork::matching::Matching;
+use crate::artwork::service;
+use crate::artwork::store::{self, Counts, OrderRef};
+use crate::artwork::sync;
+use crate::core::{AppError, AppResult, AppState};
+use crate::industry::IndustryClient;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtworkOverview {
+    pub model_installed: bool,
+    pub ffmpeg_found: bool,
+    pub syncing: bool,
+    pub sync_error: Option<String>,
+    pub counts: Counts,
+    pub errors: Vec<(String, i64)>,
+}
+
+#[tauri::command]
+pub async fn artwork_overview(state: State<'_, AppState>) -> AppResult<ArtworkOverview> {
+    let last: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT state, last_error FROM jobs WHERE type = 'artwork.sync'
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_optional(&state.db)
+    .await?;
+    let syncing = last
+        .as_ref()
+        .is_some_and(|(s, _)| s == "pending" || s == "running");
+    Ok(ArtworkOverview {
+        model_installed: true, // XFeat is bundled in the application binary.
+        ffmpeg_found: frames::find_tool("ffmpeg").is_some()
+            && frames::find_tool("ffprobe").is_some(),
+        syncing,
+        sync_error: last.and_then(|(_, error)| error),
+        counts: store::counts(&state.db).await?,
+        errors: store::error_codes(&state.db).await?,
+    })
+}
+
+#[tauri::command]
+pub async fn artwork_sync(state: State<'_, AppState>) -> AppResult<bool> {
+    let queued = sync::request_sync(&state.db).await?;
+    state.jobs.wake();
+    Ok(queued)
+}
+
+/// Fetches one order by its Industry order id, whatever its status, and compares it.
+/// Returns the number of items.
+#[tauri::command]
+pub async fn artwork_add_order(state: State<'_, AppState>, code: String) -> AppResult<usize> {
+    let code = code.trim().to_string();
+    let wanted = code.clone();
+    let detail = super::industry::with_token(&state, |client, token| async move {
+        client.get_order_detail(&token, &wanted).await
+    })
+    .await?;
+    let items = sync::items_of_detail(&code, &detail);
+    if items.is_empty() {
+        return Err(AppError::Validation("Đơn này không có sản phẩm nào".into()));
+    }
+    store::pin_order(&state.db, &code, &items).await?;
+    sync::request_follow_up_sync(&state.db).await?;
+    state.jobs.wake();
+    Ok(items.len())
+}
+
+#[tauri::command]
+pub async fn artwork_remove_order(state: State<'_, AppState>, code: String) -> AppResult<()> {
+    store::unpin_order(&state.db, &code).await
+}
+
+/// Far above what one order card can list.
+const MAX_PICKS: usize = 100;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Photo {
+    pub detail_matches: Option<usize>,
+    pub media_id: String,
+    pub rank: u32,
+    /// Reserved for compatibility; XFeat matches report geometric inlier counts instead.
+    pub similarity: Option<f32>,
+    /// Words of the artwork read in this media.
+    pub words: Vec<String>,
+    pub picture: Option<String>,
+    pub chat_title: String,
+    pub message_date: String,
+    pub media_type: String,
+    pub mime_type: String,
+    pub caption: String,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtworkOrderMatch {
+    pub order: OrderRef,
+    pub artwork: Vec<String>,
+    /// Words read in the artwork. Not empty: photos are matched by text only.
+    pub words: Vec<String>,
+    pub photos: Vec<Photo>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ArtworkOrderPage {
+    pub items: Vec<ArtworkOrderMatch>,
+    pub total: i64,
+}
+
+pub(super) async fn data_url(path: PathBuf) -> Option<String> {
+    let jpeg = tokio::fs::read(path).await.ok()?;
+    Some(format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(jpeg)
+    ))
+}
+
+/// One page of waiting orders, each with its artwork and the closest downloaded media. Orders with
+/// at least one such media come first.
+#[tauri::command]
+pub async fn artwork_orders(
+    state: State<'_, AppState>,
+    limit: u32,
+    offset: u32,
+) -> AppResult<ArtworkOrderPage> {
+    let cache = &state.paths.artwork_cache_dir;
+    let matching = Matching::load_with_details(&state.db, cache).await?;
+    let total = i64::try_from(matching.orders.len()).unwrap_or(i64::MAX);
+    let matches: Vec<_> = matching
+        .orders
+        .iter()
+        .map(|order| (order, service::shown(matching.ranked(order))))
+        .collect();
+    let page = service::matched_first(
+        matches,
+        |(_, ranked)| ranked.is_empty(),
+        limit.clamp(1, 20) as usize,
+        offset as usize,
+    );
+    let mut items = Vec::new();
+    for (order, ranked) in page {
+        let mut photos = Vec::new();
+        for found in ranked {
+            let info = &found.media.info;
+            photos.push(Photo {
+                detail_matches: found.detail_matches,
+                media_id: info.id.clone(),
+                rank: found.rank,
+                similarity: found.similarity,
+                words: found.words,
+                picture: data_url(sync::media_thumb_path(cache, &info.id)).await,
+                chat_title: info.chat_title.clone(),
+                message_date: info.message_date.clone(),
+                media_type: info.media_type.clone(),
+                mime_type: info.mime_type.clone(),
+                caption: info.caption.clone(),
+                confirmed: info.confirmed_sub_barcode.is_some(),
+            });
+        }
+        let mut thumbs = Vec::new();
+        for sha in order.hashes() {
+            thumbs.extend(data_url(sync::thumb_path(cache, sha)).await);
+        }
+        items.push(ArtworkOrderMatch {
+            words: order.searched().concat(),
+            order: order.order.clone(),
+            artwork: thumbs,
+            photos,
+        });
+    }
+    Ok(ArtworkOrderPage { items, total })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConfirmInput {
+    pub media_id: String,
+    /// Absent: take the confirmation of this media back.
+    pub sub_barcode: Option<String>,
+    pub rank: Option<u32>,
+    pub similarity: Option<f64>,
+}
+
+#[tauri::command]
+pub async fn artwork_confirm(state: State<'_, AppState>, input: ConfirmInput) -> AppResult<()> {
+    let invalid = || AppError::Validation("Xác nhận không hợp lệ".into());
+    match (&input.sub_barcode, input.rank) {
+        (None, None) => store::unconfirm(&state.db, &input.media_id).await,
+        (Some(code), Some(rank)) if rank >= 1 => {
+            if !store::order_exists(&state.db, code).await? {
+                return Err(invalid());
+            }
+            store::confirm(
+                &state.db,
+                &input.media_id,
+                code,
+                rank,
+                input.similarity.filter(|s| s.is_finite()),
+            )
+            .await
+        }
+        _ => Err(invalid()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Pick {
+    pub media_id: String,
+    pub rank: u32,
+    pub similarity: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConfirmAllInput {
+    pub sub_barcode: String,
+    pub picks: Vec<Pick>,
+}
+
+/// The user's "all of these are right" for one order.
+#[tauri::command]
+pub async fn artwork_confirm_all(
+    state: State<'_, AppState>,
+    input: ConfirmAllInput,
+) -> AppResult<()> {
+    let picks_valid = !input.picks.is_empty()
+        && input.picks.len() <= MAX_PICKS
+        && input.picks.iter().all(|p| p.rank >= 1);
+    if !picks_valid || !store::order_exists(&state.db, &input.sub_barcode).await? {
+        return Err(AppError::Validation("Xác nhận không hợp lệ".into()));
+    }
+    let picks: Vec<_> = input
+        .picks
+        .iter()
+        .map(|p| {
+            let similarity = p.similarity.filter(|s| s.is_finite());
+            (p.media_id.as_str(), p.rank, similarity)
+        })
+        .collect();
+    store::confirm_all(&state.db, &input.sub_barcode, &picks).await
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-upload-order"
+description = "Enables the upload_order command without any pre-configured scope."
+commands.allow = ["upload_order"]
+
+[[permission]]
+identifier = "deny-upload-order"
+description = "Denies the upload_order command without any pre-configured scope."
+commands.deny = ["upload_order"]

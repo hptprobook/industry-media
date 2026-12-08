@@ -1,0 +1,28 @@
+const LABELS: Record<string, string> = {
+  "app.started": "Khởi động ứng dụng",
+  "config.updated": "Cập nhật cấu hình",
+  "secure_storage.checked": "Kiểm tra kho bảo mật",
+  "industry.connection_tested": "Kiểm tra kết nối Industry",
+  "industry.login": "Đăng nhập Industry",
+  "industry.logout": "Đăng xuất Industry",
+  "telegram.credentials_saved": "Lưu API Telegram",
+  "telegram.credentials_cleared": "Xóa API Telegram",
+  "telegram.code_requested": "Yêu cầu mã đăng nhập Telegram",
+  "telegram.code_submitted": "Nhập mã đăng nhập Telegram",
+  "telegram.password_submitted": "Nhập mật khẩu 2FA Telegram",
+  "telegram.login_cancelled": "Hủy đăng nhập Telegram",
+  "telegram.restore": "Khôi phục phiên Telegram",
+  "telegram.logout": "Đăng xuất Telegram",
+  "telegram.chat_monitored": "Bật theo dõi chat Telegram",
+  "telegram.chat_unmonitored": "Tắt theo dõi chat Telegram",
+  "telegram.history_sync": "Đồng bộ lịch sử Telegram",
+  "telegram.media_retry": "Tải lại media lỗi",
+  "media.deleted": "Xóa ảnh/video trên máy",
+  "jobs.cancelled": "Hủy job",
+  "jobs.retried": "Thử lại job",
+  "jobs.retried_failed": "Thử lại các job lỗi",
+  "jobs.paused": "Tạm dừng hàng đợi",
+  "jobs.resumed": "Tiếp tục hàng đợi",
+};
+
+export const actionLabel = (action: string) => LABELS[action] ?? action;

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artwork-remove-order"
+description = "Enables the artwork_remove_order command without any pre-configured scope."
+commands.allow = ["artwork_remove_order"]
+
+[[permission]]
+identifier = "deny-artwork-remove-order"
+description = "Denies the artwork_remove_order command without any pre-configured scope."
+commands.deny = ["artwork_remove_order"]

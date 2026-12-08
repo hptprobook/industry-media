@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-album-list"
+description = "Enables the album_list command without any pre-configured scope."
+commands.allow = ["album_list"]
+
+[[permission]]
+identifier = "deny-album-list"
+description = "Denies the album_list command without any pre-configured scope."
+commands.deny = ["album_list"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-telegram-monitor-status"
+description = "Enables the telegram_monitor_status command without any pre-configured scope."
+commands.allow = ["telegram_monitor_status"]
+
+[[permission]]
+identifier = "deny-telegram-monitor-status"
+description = "Denies the telegram_monitor_status command without any pre-configured scope."
+commands.deny = ["telegram_monitor_status"]

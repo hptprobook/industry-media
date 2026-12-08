@@ -1,0 +1,145 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import type {
+  AlbumPage,
+  AppConfig,
+  UploadApproval,
+  UploadDryRun,
+  OrderMedia,
+  UploadOutcome,
+  AppErrorCode,
+  AppPaths,
+  AuditEvent,
+  ConfigUpdate,
+  ConnectionTest,
+  HealthReport,
+  IndustryLoginInput,
+  IndustrySession,
+  MediaCapture,
+  PendingMediaPage,
+  PendingMediaQuery,
+  SecureStorageCheck,
+  TelegramCredentialsInput,
+  TelegramStatus,
+  TelegramChat,
+  MonitorStatus,
+  MediaListQuery,
+  MediaPage,
+  SystemInfo,
+  JobCategory,
+  JobListQuery,
+  JobPage,
+  QueueSummary,
+  RecognitionOverview,
+  ScanListQuery,
+  ScanPage,
+  ArtworkOverview,
+  ArtworkOrderPage,
+  ArtworkConfirmAllInput,
+  ArtworkConfirmInput,
+  LibraryDeleted,
+  LibraryKind,
+  LibraryPage,
+  LibraryQuery,
+} from "../types/api";
+
+export class BackendError extends Error {
+  readonly code: AppErrorCode;
+
+  constructor(code: AppErrorCode, message: string) {
+    super(message);
+    this.name = "BackendError";
+    this.code = code;
+  }
+}
+
+export function toBackendError(err: unknown): BackendError {
+  if (err instanceof BackendError) return err;
+  if (typeof err === "object" && err !== null && "code" in err && "message" in err) {
+    const e = err as { code: unknown; message: unknown };
+    return new BackendError(String(e.code) as AppErrorCode, String(e.message));
+  }
+  return new BackendError("UNKNOWN", typeof err === "string" ? err : "Lỗi không xác định");
+}
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isTauri()) {
+    throw new BackendError(
+      "NOT_IN_DESKTOP",
+      "Giao diện đang chạy ngoài ứng dụng desktop; không gọi được Rust backend.",
+    );
+  }
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (err) {
+    throw toBackendError(err);
+  }
+}
+
+export const backend = {
+  libraryList: (query: LibraryQuery) => call<LibraryPage>("library_list", { query }),
+  libraryIds: (kind: LibraryKind) => call<string[]>("library_ids", { kind }),
+  libraryThumbnail: (mediaId: string) => call<string | null>("library_thumbnail", { mediaId }),
+  libraryVideo: (mediaId: string) => call<ArrayBuffer>("library_video", { mediaId }),
+  libraryDelete: (ids: string[]) => call<LibraryDeleted>("library_delete", { ids }),
+  artworkOverview: () => call<ArtworkOverview>("artwork_overview"),
+  artworkSync: () => call<boolean>("artwork_sync"),
+  artworkAddOrder: (code: string) => call<number>("artwork_add_order", { code }),
+  artworkRemoveOrder: (code: string) => call<null>("artwork_remove_order", { code }),
+  artworkOrders: (limit: number, offset: number) => call<ArtworkOrderPage>("artwork_orders", { limit, offset }),
+  artworkConfirm: (input: ArtworkConfirmInput) => call<null>("artwork_confirm", { input }),
+  artworkConfirmAll: (input: ArtworkConfirmAllInput) => call<null>("artwork_confirm_all", { input }),
+  albumList: (limit: number, offset: number) => call<AlbumPage>("album_list", { limit, offset }),
+  albumAssign: (subBarcode: string, mediaIds: string[]) => call<null>("album_assign", { subBarcode, mediaIds }),
+  albumUnassign: (mediaIds: string[]) => call<null>("album_unassign", { mediaIds }),
+  uploadDryRun: () => call<UploadDryRun>("upload_dry_run"),
+  uploadCheck: (pwOrderId: string) => call<UploadDryRun>("upload_check", { pwOrderId }),
+  orderMedia: (pwOrderId: string) => call<OrderMedia>("order_media", { pwOrderId }),
+  resendApproval: (pwOrderId: string) => call<UploadApproval>("resend_approval", { pwOrderId }),
+  uploadOrder: (pwOrderId: string, mediaIds: string[]) => call<UploadOutcome>("upload_order", { pwOrderId, mediaIds }),
+  recognitionOverview: () => call<RecognitionOverview>("recognition_overview"),
+  recognitionList: (query: ScanListQuery) => call<ScanPage>("recognition_list", { query }),
+  recognitionEvidence: (mediaId: string) => call<string>("recognition_evidence", { mediaId }),
+  healthCheck: () => call<HealthReport>("health_check"),
+  getSystemInfo: () => call<SystemInfo>("get_system_info"),
+  getAppPaths: () => call<AppPaths>("get_app_paths"),
+  getConfig: () => call<AppConfig>("get_config"),
+  updateConfig: (update: ConfigUpdate) => call<AppConfig>("update_config", { update }),
+  listAuditEvents: (limit = 50, offset = 0) => call<AuditEvent[]>("list_audit_events", { limit, offset }),
+  checkSecureStorage: () => call<SecureStorageCheck>("check_secure_storage"),
+  industryTestConnection: () => call<ConnectionTest>("industry_test_connection"),
+  /** The password goes straight to Rust for one login request; it is never kept in JS state. */
+  industryLogin: (input: IndustryLoginInput) => call<IndustrySession>("industry_login", { input }),
+  industryLogout: () => call<IndustrySession>("industry_logout"),
+  industryGetSession: (verify: boolean) => call<IndustrySession>("industry_get_session", { verify }),
+  industryListPendingMedia: (query: PendingMediaQuery) =>
+    call<PendingMediaPage>("industry_list_pending_media", { query }),
+  telegramGetStatus: () => call<TelegramStatus>("telegram_get_status"),
+  telegramRestore: () => call<TelegramStatus>("telegram_restore"),
+  telegramSaveCredentials: (input: TelegramCredentialsInput) =>
+    call<TelegramStatus>("telegram_save_credentials", { input }),
+  telegramClearCredentials: () => call<TelegramStatus>("telegram_clear_credentials"),
+  telegramRequestCode: (phone: string) => call<TelegramStatus>("telegram_request_code", { input: { phone } }),
+  telegramSubmitCode: (code: string) => call<TelegramStatus>("telegram_submit_code", { input: { code } }),
+  telegramSubmitPassword: (password: string) =>
+    call<TelegramStatus>("telegram_submit_password", { input: { password } }),
+  telegramCancelLogin: () => call<TelegramStatus>("telegram_cancel_login"),
+  telegramLogout: () => call<TelegramStatus>("telegram_logout"),
+  telegramListChats: () => call<TelegramChat[]>("telegram_list_chats"),
+  telegramSetChatMonitored: (input: { chatId: string; monitored: boolean; rightsConfirmed: boolean }) =>
+    call<null>("telegram_set_chat_monitored", { input }),
+  telegramSyncHistory: (input: { chatId: string; count: number }) => call<null>("telegram_sync_history", { input }),
+  telegramMonitorStatus: () => call<MonitorStatus>("telegram_monitor_status"),
+  telegramListMedia: (query: MediaListQuery) => call<MediaPage>("telegram_list_media", { query }),
+  telegramRetryFailedMedia: () => call<number>("telegram_retry_failed_media"),
+  jobsOverview: () => call<QueueSummary[]>("jobs_overview"),
+  jobsList: (query: JobListQuery) => call<JobPage>("jobs_list", { query }),
+  jobsCancel: (id: string) => call<null>("jobs_cancel", { id }),
+  jobsRetry: (id: string) => call<null>("jobs_retry", { id }),
+  jobsRetryFailed: (category: JobCategory | null) => call<number>("jobs_retry_failed", { category }),
+  /** `category: null` applies to every queue. */
+  jobsSetPaused: (input: { category: JobCategory | null; paused: boolean }) => call<null>("jobs_set_paused", input),
+  industryFindMediaByBarcode: (subBarcode: string) =>
+    call<MediaCapture[]>("industry_find_media_by_barcode", { subBarcode }),
+};
+
+export type Backend = typeof backend;

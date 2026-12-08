@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-album-unassign"
+description = "Enables the album_unassign command without any pre-configured scope."
+commands.allow = ["album_unassign"]
+
+[[permission]]
+identifier = "deny-album-unassign"
+description = "Denies the album_unassign command without any pre-configured scope."
+commands.deny = ["album_unassign"]

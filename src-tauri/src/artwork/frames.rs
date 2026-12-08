@@ -1,0 +1,157 @@
+//! Pictures to compare for one media file: the photo itself, or frames spread over a video.
+//! FFmpeg writes each frame to a pipe; nothing temporary is left on disk.
+
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
+use tokio::process::Command;
+
+const VIDEO_FRAMES: u32 = 6;
+const FRAME_MAX_WIDTH: u32 = 960;
+const FFMPEG_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_SIDE: u32 = 10_000;
+const MAX_ALLOC: u64 = 512 * 1024 * 1024;
+
+/// Decodes a picture with bounded dimensions and applies its EXIF orientation.
+pub fn decode(bytes: &[u8]) -> Option<DynamicImage> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_ALLOC);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().ok()?;
+    let orientation = decoder.orientation().ok()?;
+    let mut image = DynamicImage::from_decoder(decoder).ok()?;
+    image.apply_orientation(orientation);
+    Some(image)
+}
+
+/// A desktop app does not inherit the shell's `PATH`, so the usual install places are checked.
+/// Bundling FFmpeg is a packaging task (Phase 16).
+pub fn find_tool(name: &str) -> Option<PathBuf> {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    dirs.extend(["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"].map(PathBuf::from));
+    dirs.into_iter()
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(&file))
+        .find(|p| p.is_file())
+}
+
+async fn run(tool: &Path, args: &[&std::ffi::OsStr]) -> Option<Vec<u8>> {
+    let output = Command::new(tool)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(FFMPEG_TIMEOUT, output)
+        .await
+        .ok()?
+        .ok()?;
+    output.status.success().then_some(output.stdout)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FrameError {
+    FfmpegMissing,
+    Unreadable,
+}
+
+impl FrameError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::FfmpegMissing => "ARTWORK_FFMPEG_MISSING",
+            Self::Unreadable => "ARTWORK_MEDIA_UNREADABLE",
+        }
+    }
+}
+
+/// The pictures of one downloaded media file. `path` must be absolute.
+pub async fn media_images(path: &Path, mime: &str) -> Result<Vec<DynamicImage>, FrameError> {
+    if mime.starts_with("video/") {
+        return video_frames(path).await;
+    }
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|_| FrameError::Unreadable)?;
+    tokio::task::spawn_blocking(move || decode(&bytes))
+        .await
+        .ok()
+        .flatten()
+        .map(|image| vec![image])
+        .ok_or(FrameError::Unreadable)
+}
+
+/// `path` must be absolute (an app-owned media file).
+pub async fn video_frames(path: &Path) -> Result<Vec<DynamicImage>, FrameError> {
+    let (Some(ffmpeg), Some(ffprobe)) = (find_tool("ffmpeg"), find_tool("ffprobe")) else {
+        return Err(FrameError::FfmpegMissing);
+    };
+    let probe = [
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "csv=p=0",
+    ];
+    let mut args: Vec<&std::ffi::OsStr> = probe.iter().map(|a| a.as_ref()).collect();
+    args.push(path.as_os_str());
+    let duration: f64 = run(&ffprobe, &args)
+        .await
+        .and_then(|out| String::from_utf8(out).ok()?.trim().parse().ok())
+        .filter(|d: &f64| d.is_finite() && *d > 0.0)
+        .ok_or(FrameError::Unreadable)?;
+
+    let scale = format!("scale=w='min({FRAME_MAX_WIDTH},iw)':h=-2");
+    let mut frames = Vec::new();
+    for i in 0..VIDEO_FRAMES {
+        let at = format!(
+            "{:.3}",
+            duration * (f64::from(i) + 0.5) / f64::from(VIDEO_FRAMES)
+        );
+        let head = [
+            "-nostdin",
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-ss",
+            &at,
+            "-i",
+        ];
+        let tail = [
+            "-frames:v",
+            "1",
+            "-vf",
+            &scale,
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "pipe:1",
+        ];
+        let mut args: Vec<&std::ffi::OsStr> = head.iter().map(|a| a.as_ref()).collect();
+        args.push(path.as_os_str());
+        args.extend(tail.iter().map(AsRef::<std::ffi::OsStr>::as_ref));
+        if let Some(image) = run(&ffmpeg, &args).await.and_then(|png| decode(&png)) {
+            frames.push(image);
+        }
+    }
+    if frames.is_empty() {
+        Err(FrameError::Unreadable)
+    } else {
+        Ok(frames)
+    }
+}

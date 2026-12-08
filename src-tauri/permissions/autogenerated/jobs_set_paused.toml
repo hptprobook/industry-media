@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-jobs-set-paused"
+description = "Enables the jobs_set_paused command without any pre-configured scope."
+commands.allow = ["jobs_set_paused"]
+
+[[permission]]
+identifier = "deny-jobs-set-paused"
+description = "Denies the jobs_set_paused command without any pre-configured scope."
+commands.deny = ["jobs_set_paused"]

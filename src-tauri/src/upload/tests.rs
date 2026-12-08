@@ -1,0 +1,581 @@
+use std::path::Path;
+
+use sqlx::SqlitePool;
+
+use super::{
+    check_remote, local, resend_approval, upload_order, ApprovalState, DryRun, OrderPlan, Verdict,
+};
+use crate::industry::dto::{permission, MediaCapture, SubItem};
+use crate::industry::mock::{sample_user, MockIndustryClient};
+use crate::industry::token::AccessToken;
+use crate::industry::{IndustryClient, IndustryError};
+
+const ITEM_ONE: &str = "65f0a1b2c3d4e5f6a7b8c901";
+const ITEM_TWO: &str = "65f0a1b2c3d4e5f6a7b8c902";
+const ITEM_THREE: &str = "65f0a1b2c3d4e5f6a7b8c903";
+const ORDER_ONE: &str = "65f0a1b2c3d4e5f6a7b8c9aa";
+
+/// A JPEG of this many bytes on disk, assigned to `key`.
+async fn assigned(db: &SqlitePool, dir: &Path, id: &str, key: &str, pw: &str, size: usize) {
+    let mut bytes = vec![0u8; size];
+    bytes[..3].copy_from_slice(&[0xFF, 0xD8, 0xFF]);
+    std::fs::write(dir.join(id), &bytes).unwrap();
+    sqlx::query(
+        "INSERT INTO telegram_media (id, account_id, chat_id, message_id, message_date, media_type,
+           mime_type, file_size, local_file_path, download_status)
+         VALUES (?1, 1, 2, (SELECT COUNT(*) FROM telegram_media) + 1, '2026-12-08T00:00:00Z', 'photo', 'image/jpeg', ?2, ?1,
+                 'completed')",
+    )
+    .bind(id)
+    .bind(size as i64)
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO artwork_confirmations (media_id, sub_barcode, model_version, pw_order_id)
+         VALUES (?1, ?2, 'test', ?3)",
+    )
+    .bind(id)
+    .bind(key)
+    .bind(pw)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+async fn setup() -> (tempfile::TempDir, SqlitePool) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::database::open(&dir.path().join("t.sqlite"))
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO telegram_chats (account_id, chat_id, kind, title) VALUES (1, 2, 'group', 'Media')")
+        .execute(&db)
+        .await
+        .unwrap();
+    (dir, db)
+}
+
+async fn server(perms: &[&str]) -> (MockIndustryClient, AccessToken) {
+    let mock = MockIndustryClient::new();
+    mock.add_account("media@example.test", "pw", sample_user(perms));
+    let token = mock.login("media@example.test", "pw").await.unwrap().token;
+    mock.set_order_detail(
+        "PW1",
+        serde_json::json!({ "orderId": ORDER_ONE, "children": [
+            { "itemId": ITEM_ONE, "sku": "MUG" },
+            { "itemId": ITEM_TWO, "sku": "SHIRT" },
+        ]}),
+    );
+    let item = |code: &str, status: &str| SubItem {
+        sub_barcode: code.into(),
+        status: Some(status.into()),
+        sku: None,
+    };
+    mock.set_sub_items(ITEM_ONE, vec![item("SB1", "finish")]);
+    mock.set_sub_items(ITEM_TWO, vec![item("SB2", "printed"), item("SB3", "qc")]);
+    (mock, token)
+}
+
+fn order<'a>(run: &'a DryRun, key: &str) -> &'a OrderPlan {
+    run.orders.iter().find(|o| o.key == key).unwrap()
+}
+
+fn verdicts(order: &OrderPlan) -> Vec<Verdict> {
+    order.files.iter().map(|f| f.verdict).collect()
+}
+
+async fn dry_run(
+    db: &SqlitePool,
+    dir: &Path,
+    mock: &MockIndustryClient,
+    token: &AccessToken,
+) -> DryRun {
+    check_remote(mock, token, local(db, dir).await.unwrap())
+        .await
+        .unwrap()
+}
+
+async fn only_order(db: &SqlitePool, dir: &Path) -> OrderPlan {
+    local(db, dir).await.unwrap().remove(0)
+}
+
+#[tokio::test]
+async fn uploaded_cleanup_preserves_unsent_files_and_prevents_queue_resurrection() {
+    let (dir, db) = setup().await;
+    assigned(&db, dir.path(), "sent", "SB1", "PW1", 20).await;
+    assigned(&db, dir.path(), "waiting", "SB1", "PW1", 30).await;
+    let order = crate::artwork::store::NewOrder {
+        sub_barcode: "SB1".into(),
+        pw_order_id: Some("PW1".into()),
+        order_name: None,
+        product_type: None,
+        sku: None,
+        refs: Vec::new(),
+    };
+    crate::artwork::store::replace_orders(&db, std::slice::from_ref(&order))
+        .await
+        .unwrap();
+    let thumbnail = |id: &str| dir.path().join(format!("{id}.jpg"));
+    let dirs = crate::telegram::library::Dirs {
+        media: dir.path(),
+        evidence: dir.path(),
+        thumbnail: &thumbnail,
+    };
+    super::cleanup::remember(&db, "PW1", Some(ORDER_ONE), &["sent".into()], None)
+        .await
+        .unwrap();
+    let removed = super::cleanup::sweep(&db, &dirs).await.unwrap();
+    assert_eq!(removed.deleted, 1);
+    assert!(!dir.path().join("sent").exists());
+    assert!(dir.path().join("waiting").exists());
+    assert_eq!(local(&db, dir.path()).await.unwrap()[0].files.len(), 1);
+    assert_eq!(crate::artwork::store::orders(&db).await.unwrap().len(), 1);
+    let approval = super::Approval {
+        state: ApprovalState::Confirmed,
+        reason: None,
+        on_industry: Vec::new(),
+        like: None,
+    };
+    super::cleanup::remember(
+        &db,
+        "PW1",
+        Some(ORDER_ONE),
+        &["waiting".into()],
+        Some(&approval),
+    )
+    .await
+    .unwrap();
+    super::cleanup::sweep(&db, &dirs).await.unwrap();
+    assert!(local(&db, dir.path()).await.unwrap().is_empty());
+    crate::artwork::store::replace_orders(&db, std::slice::from_ref(&order))
+        .await
+        .unwrap();
+    assert!(crate::artwork::store::orders(&db).await.unwrap().is_empty());
+    // Explicit fetch by code can reopen a completed order.
+    crate::artwork::store::pin_order(&db, "PW1", &[order])
+        .await
+        .unwrap();
+    super::cleanup::sweep(&db, &dirs).await.unwrap();
+    assert_eq!(crate::artwork::store::orders(&db).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn approval_retry_survives_local_file_cleanup() {
+    let (dir, db) = setup().await;
+    let (mock, token) = server(&EDIT).await;
+    assigned(&db, dir.path(), "sent", "SB1", "PW1", 20).await;
+    let thumbnail = |id: &str| dir.path().join(format!("{id}.jpg"));
+    let dirs = crate::telegram::library::Dirs {
+        media: dir.path(),
+        evidence: dir.path(),
+        thumbnail: &thumbnail,
+    };
+    let failed = super::Approval {
+        state: ApprovalState::Failed,
+        reason: Some("timeout".into()),
+        on_industry: vec!["sent".into()],
+        like: None,
+    };
+    super::cleanup::remember(&db, "PW1", Some(ORDER_ONE), &["sent".into()], Some(&failed))
+        .await
+        .unwrap();
+    super::cleanup::sweep(&db, &dirs).await.unwrap();
+    let plan = only_order(&db, dir.path()).await;
+    assert!(plan.files.is_empty());
+    let approved = resend_approval(&mock, &token, plan).await.unwrap();
+    assert_eq!(approved.state, ApprovalState::Confirmed);
+    super::cleanup::remember(&db, "PW1", None, &[], Some(&approved))
+        .await
+        .unwrap();
+    assert!(local(&db, dir.path()).await.unwrap().is_empty());
+    let approved: bool =
+        sqlx::query_scalar("SELECT approved FROM uploaded_media WHERE media_id='sent'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(approved);
+}
+
+#[tokio::test]
+async fn cleanup_retries_failed_deletion_and_keeps_reassigned_media() {
+    let (dir, db) = setup().await;
+    assigned(&db, dir.path(), "stuck", "SB1", "PW1", 20).await;
+    assigned(&db, dir.path(), "moved", "SB1", "PW1", 30).await;
+    super::cleanup::remember(
+        &db,
+        "PW1",
+        Some(ORDER_ONE),
+        &["stuck".into(), "moved".into()],
+        None,
+    )
+    .await
+    .unwrap();
+    std::fs::remove_file(dir.path().join("stuck")).unwrap();
+    std::fs::create_dir(dir.path().join("stuck")).unwrap();
+    sqlx::query("UPDATE artwork_confirmations SET pw_order_id='PW2' WHERE media_id='moved'")
+        .execute(&db)
+        .await
+        .unwrap();
+    let thumbnail = |id: &str| dir.path().join(format!("{id}.jpg"));
+    let dirs = crate::telegram::library::Dirs {
+        media: dir.path(),
+        evidence: dir.path(),
+        thumbnail: &thumbnail,
+    };
+    let removed = super::cleanup::sweep(&db, &dirs).await.unwrap();
+    assert_eq!(removed.failed, 1);
+    assert_eq!(removed.deleted, 0);
+    assert!(dir.path().join("moved").exists());
+    std::fs::remove_dir(dir.path().join("stuck")).unwrap();
+    assert_eq!(super::cleanup::sweep(&db, &dirs).await.unwrap().deleted, 1);
+}
+
+const EDIT: [&str; 2] = [permission::ORDERS_READ, permission::ORDERS_EDIT];
+
+#[tokio::test]
+async fn each_file_gets_a_verdict_and_nothing_is_written() {
+    let (dir, db) = setup().await;
+    let (mock, token) = server(&EDIT).await;
+    mock.set_media(
+        "SB3",
+        vec![serde_json::from_value::<MediaCapture>(
+            serde_json::json!({ "_id": "m", "subBarcode": "SB3", "size": 40 }),
+        )
+        .unwrap()],
+    );
+    mock.set_order_detail(
+        "PW2",
+        serde_json::json!({ "children": [{ "itemId": ITEM_THREE }] }),
+    );
+    mock.set_sub_items(
+        ITEM_THREE,
+        vec![SubItem {
+            sub_barcode: "SB4".into(),
+            status: Some("printed".into()),
+            sku: None,
+        }],
+    );
+    let media = dir.path();
+    // Two queue entries of one order are one order here.
+    assigned(&db, media, "fresh", "SB1", "PW1", 20).await;
+    assigned(&db, media, "same-size", "order:PW1:2", "PW1", 40).await;
+    assigned(&db, media, "gone", "SB1", "PW1", 21).await;
+    assigned(&db, media, "changed", "SB1", "PW1", 22).await;
+    std::fs::remove_file(media.join("gone")).unwrap();
+    std::fs::write(media.join("changed"), b"short").unwrap();
+    assigned(&db, media, "early", "SB4", "PW2", 23).await;
+    assigned(&db, media, "no-order", "SB8", "PW404", 25).await;
+
+    let run = dry_run(&db, media, &mock, &token).await;
+
+    assert_eq!(run.orders.len(), 3);
+    let first = order(&run, "PW1");
+    assert_eq!(
+        (first.existing, first.status.as_deref()),
+        (Some(1), Some("finish"))
+    );
+    let verdict = |id: &str| {
+        first
+            .files
+            .iter()
+            .find(|f| f.media_id == id)
+            .unwrap()
+            .verdict
+    };
+    assert_eq!(verdict("fresh"), Verdict::Upload);
+    assert_eq!(verdict("same-size"), Verdict::Review);
+    assert_eq!(verdict("gone"), Verdict::Blocked);
+    assert_eq!(verdict("changed"), Verdict::Blocked);
+    assert!(order(&run, "PW2")
+        .problem
+        .as_ref()
+        .unwrap()
+        .contains("printed"));
+    assert_eq!(verdicts(order(&run, "PW2")), [Verdict::Blocked]);
+    assert!(order(&run, "PW404").problem.is_some());
+
+    assert!(!mock
+        .calls()
+        .iter()
+        .any(|c| c.starts_with("upload") || c.starts_with("complete")));
+}
+
+#[tokio::test]
+async fn a_file_is_uploaded_once() {
+    let (dir, db) = setup().await;
+    let (mock, token) = server(&EDIT).await;
+    assigned(&db, dir.path(), "a", "SB1", "PW1", 20).await;
+    assigned(&db, dir.path(), "copy", "SB1", "PW1", 20).await;
+    assigned(&db, dir.path(), "b", "SB1", "PW1", 30).await;
+    let all = ["a".to_string(), "copy".into(), "b".into()];
+
+    let outcome = upload_order(&db, &mock, &token, only_order(&db, dir.path()).await, &all)
+        .await
+        .unwrap();
+    assert_eq!(outcome.uploaded, ["a", "b"]);
+    assert_eq!(outcome.failed.len(), 1);
+    // A chosen file did not get in, so approval is left to the user.
+    assert!(outcome.approval.is_none() && mock.completed_order_ids().is_empty());
+    let approval = resend_approval(&mock, &token, only_order(&db, dir.path()).await)
+        .await
+        .unwrap();
+    assert_eq!(approval.state, ApprovalState::Confirmed);
+    assert_eq!(mock.completed_order_ids(), [ORDER_ONE]);
+
+    let run = dry_run(&db, dir.path(), &mock, &token).await;
+    assert_eq!(
+        verdicts(order(&run, "PW1")),
+        [Verdict::Done, Verdict::Done, Verdict::Done]
+    );
+    let again = upload_order(&db, &mock, &token, only_order(&db, dir.path()).await, &all)
+        .await
+        .unwrap();
+    // Already there counts as uploaded, so it gets cleaned up; the count below shows none was resent.
+    assert_eq!(again.uploaded, all);
+    let sent = mock
+        .calls()
+        .iter()
+        .filter(|c| **c == "upload_media")
+        .count();
+    assert_eq!(sent, 2);
+}
+
+#[tokio::test]
+async fn approval_follows_a_complete_upload_only() {
+    let (dir, db) = setup().await;
+    let (mock, token) = server(&EDIT).await;
+    assigned(&db, dir.path(), "a", "SB1", "PW1", 20).await;
+    // Nothing uploaded yet: nothing to approve.
+    assert!(
+        resend_approval(&mock, &token, only_order(&db, dir.path()).await)
+            .await
+            .is_err()
+    );
+
+    let outcome = upload_order(
+        &db,
+        &mock,
+        &token,
+        only_order(&db, dir.path()).await,
+        &["a".into()],
+    )
+    .await
+    .unwrap();
+
+    let approval = outcome.approval.unwrap();
+    assert_eq!(approval.state, ApprovalState::Confirmed);
+    assert_eq!(approval.on_industry, ["a"]);
+    assert_eq!(mock.completed_order_ids(), [ORDER_ONE]);
+}
+
+#[tokio::test]
+async fn only_what_was_chosen_and_a_refusal_stops_the_rest() {
+    let (dir, db) = setup().await;
+    let (mock, token) = server(&EDIT).await;
+    assigned(&db, dir.path(), "a", "SB1", "PW1", 20).await;
+    assigned(&db, dir.path(), "b", "SB1", "PW1", 30).await;
+    mock.reject_uploads_for("SB1");
+
+    let outcome = upload_order(
+        &db,
+        &mock,
+        &token,
+        only_order(&db, dir.path()).await,
+        &["a".into(), "b".into()],
+    )
+    .await
+    .unwrap();
+    assert!(outcome.uploaded.is_empty());
+    assert_eq!(outcome.failed.len(), 2);
+    assert_eq!(
+        mock.calls()
+            .iter()
+            .filter(|c| **c == "upload_media")
+            .count(),
+        1
+    );
+
+    let none = upload_order(&db, &mock, &token, only_order(&db, dir.path()).await, &[])
+        .await
+        .unwrap();
+    assert!(none.uploaded.is_empty() && none.failed.is_empty());
+}
+
+#[tokio::test]
+async fn missing_permission_and_a_lost_connection() {
+    let (dir, db) = setup().await;
+    let (mock, token) = server(&EDIT).await;
+    assigned(&db, dir.path(), "a", "SB1", "PW1", 20).await;
+
+    let (reader, reader_token) = server(&[permission::ORDERS_READ]).await;
+    let run = dry_run(&db, dir.path(), &reader, &reader_token).await;
+    assert_eq!(verdicts(order(&run, "PW1")), [Verdict::Blocked]);
+
+    let orders = local(&db, dir.path()).await.unwrap();
+    mock.fail_next(IndustryError::Timeout);
+    assert!(matches!(
+        check_remote(&mock, &token, orders).await,
+        Err(IndustryError::Timeout)
+    ));
+}
+
+#[tokio::test]
+async fn an_order_lists_its_media_and_what_came_with_it() {
+    let (dir, db) = setup().await;
+    for id in ["mine", "beside", "taken", "apart"] {
+        assigned(&db, dir.path(), id, "SB1", "PW1", 20).await;
+    }
+    for statement in [
+        "UPDATE telegram_media SET grouped_id = 7 WHERE id <> 'apart'",
+        "UPDATE artwork_confirmations SET pw_order_id = 'PW2' WHERE media_id = 'taken'",
+        "DELETE FROM artwork_confirmations WHERE media_id IN ('beside', 'apart')",
+    ] {
+        sqlx::query(statement).execute(&db).await.unwrap();
+    }
+
+    let found = super::order_media(&db, "PW1").await.unwrap();
+
+    let ids = |files: &[super::MediaRef]| -> Vec<String> {
+        files.iter().map(|f| f.media_id.clone()).collect()
+    };
+    assert_eq!(ids(&found.assigned), ["mine"]);
+    assert_eq!(ids(&found.siblings), ["beside"]);
+}
+
+const OLD_A: &str = "65f0a1b2c3d4e5f6a7b8c9b1";
+const OLD_B: &str = "65f0a1b2c3d4e5f6a7b8c9b2";
+
+fn old_media(id: &str, sub_barcode: &str) -> MediaCapture {
+    serde_json::from_value(serde_json::json!({
+        "_id": id, "subBarcode": sub_barcode, "fileUrl": format!("https://files/{id}.jpg"), "size": 20
+    }))
+    .unwrap()
+}
+
+/// PW1 rejected by CRM: every item in "QC error", two old files on it.
+async fn rejected() -> (MockIndustryClient, AccessToken) {
+    let (mock, token) = server(&[permission::ORDERS_READ, permission::ORDERS_EDIT]).await;
+    let item = |code: &str| SubItem {
+        sub_barcode: code.into(),
+        status: Some("qc-error".into()),
+        sku: None,
+    };
+    mock.set_sub_items(ITEM_ONE, vec![item("SB1")]);
+    mock.set_sub_items(ITEM_TWO, vec![item("SB2")]);
+    mock.set_media("SB1", vec![old_media(OLD_A, "SB1")]);
+    mock.set_media("SB2", vec![old_media(OLD_B, "SB2")]);
+    (mock, token)
+}
+
+fn writes(mock: &MockIndustryClient) -> Vec<&'static str> {
+    let names = [
+        "finish_qc_error",
+        "delete_media",
+        "upload_media",
+        "complete_media",
+    ];
+    mock.calls()
+        .into_iter()
+        .filter(|c| names.contains(c))
+        .collect()
+}
+
+#[tokio::test]
+async fn qc_error_order_is_finished_emptied_uploaded_then_sent_to_crm() {
+    let (dir, db) = setup().await;
+    assigned(&db, dir.path(), "new", "SB1", "PW1", 20).await;
+    let (mock, token) = rejected().await;
+
+    let check = dry_run(&db, dir.path(), &mock, &token).await;
+    let plan = order(&check, "PW1");
+    assert!(plan.qc_error && plan.problem.is_none());
+    assert_eq!(plan.to_remove, 2);
+    // The old file of the same size goes away, so it holds nothing back.
+    assert_eq!(verdicts(plan), vec![Verdict::Upload]);
+    assert!(writes(&mock).is_empty());
+
+    let outcome = upload_order(
+        &db,
+        &mock,
+        &token,
+        only_order(&db, dir.path()).await,
+        &["new".into()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        writes(&mock),
+        [
+            "finish_qc_error",
+            "delete_media",
+            "delete_media",
+            "upload_media",
+            "complete_media"
+        ]
+    );
+    assert!(outcome.reopened);
+    assert_eq!(outcome.removed.len(), 2);
+    assert_eq!(outcome.uploaded, ["new"]);
+    assert!(only_order(&db, dir.path()).await.stale.is_empty());
+}
+
+#[tokio::test]
+async fn a_retry_removes_only_the_old_media_that_is_left() {
+    let (dir, db) = setup().await;
+    assigned(&db, dir.path(), "new", "SB1", "PW1", 30).await;
+    let (mock, token) = rejected().await;
+    mock.fail_delete_of(OLD_B);
+    let chosen = ["new".to_string()];
+
+    let first = upload_order(
+        &db,
+        &mock,
+        &token,
+        only_order(&db, dir.path()).await,
+        &chosen,
+    )
+    .await
+    .unwrap();
+    assert!(first.reopened && first.uploaded.is_empty() && first.approval.is_none());
+    assert_eq!(first.removed, [OLD_A]);
+    assert_eq!(first.failed.len(), 1);
+
+    // The order is finished now; something uploaded on the web meanwhile stays.
+    let web = "65f0a1b2c3d4e5f6a7b8c9b3";
+    mock.set_media("SB1", vec![old_media(web, "SB1")]);
+    let second = upload_order(
+        &db,
+        &mock,
+        &token,
+        only_order(&db, dir.path()).await,
+        &chosen,
+    )
+    .await
+    .unwrap();
+    assert!(!second.reopened);
+    assert_eq!(second.removed, [OLD_B]);
+    assert_eq!(second.uploaded, ["new"]);
+    let kept = mock.media_by_barcode(&token, "SB1").await.unwrap();
+    assert!(kept.iter().any(|m| m.id == web));
+}
+
+#[tokio::test]
+async fn qc_error_order_is_untouched_when_a_chosen_file_cannot_be_sent() {
+    let (dir, db) = setup().await;
+    assigned(&db, dir.path(), "good", "SB1", "PW1", 30).await;
+    assigned(&db, dir.path(), "gone", "SB1", "PW1", 40).await;
+    std::fs::remove_file(dir.path().join("gone")).unwrap();
+    let (mock, token) = rejected().await;
+
+    let outcome = upload_order(
+        &db,
+        &mock,
+        &token,
+        only_order(&db, dir.path()).await,
+        &["good".into(), "gone".into()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.failed.len(), 2);
+    assert!(writes(&mock).is_empty());
+}

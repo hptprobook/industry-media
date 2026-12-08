@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-industry-find-media-by-barcode"
+description = "Enables the industry_find_media_by_barcode command without any pre-configured scope."
+commands.allow = ["industry_find_media_by_barcode"]
+
+[[permission]]
+identifier = "deny-industry-find-media-by-barcode"
+description = "Denies the industry_find_media_by_barcode command without any pre-configured scope."
+commands.deny = ["industry_find_media_by_barcode"]

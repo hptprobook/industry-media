@@ -1,0 +1,22 @@
+//! Artwork matching (Phase 13): the text of an artwork when it has any, else local image
+//! embeddings and cosine similarity.
+//!
+//! A similarity is a ranking value, not a probability, and never decides an order on its own.
+
+pub mod cutout;
+pub mod detail_cache;
+pub mod fetch;
+pub mod frames;
+pub mod local_features;
+pub mod matching;
+pub mod ocr;
+pub mod refresh;
+pub mod service;
+pub mod store;
+pub mod sync;
+pub mod text_match;
+
+#[cfg(test)]
+mod benchmark;
+#[cfg(test)]
+mod tests;

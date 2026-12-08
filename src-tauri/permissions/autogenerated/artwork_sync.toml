@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artwork-sync"
+description = "Enables the artwork_sync command without any pre-configured scope."
+commands.allow = ["artwork_sync"]
+
+[[permission]]
+identifier = "deny-artwork-sync"
+description = "Denies the artwork_sync command without any pre-configured scope."
+commands.deny = ["artwork_sync"]

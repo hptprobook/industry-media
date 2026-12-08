@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-industry-get-session"
+description = "Enables the industry_get_session command without any pre-configured scope."
+commands.allow = ["industry_get_session"]
+
+[[permission]]
+identifier = "deny-industry-get-session"
+description = "Denies the industry_get_session command without any pre-configured scope."
+commands.deny = ["industry_get_session"]

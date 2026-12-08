@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-industry-list-pending-media"
+description = "Enables the industry_list_pending_media command without any pre-configured scope."
+commands.allow = ["industry_list_pending_media"]
+
+[[permission]]
+identifier = "deny-industry-list-pending-media"
+description = "Denies the industry_list_pending_media command without any pre-configured scope."
+commands.deny = ["industry_list_pending_media"]

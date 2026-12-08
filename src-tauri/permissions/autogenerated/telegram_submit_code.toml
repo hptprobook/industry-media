@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-telegram-submit-code"
+description = "Enables the telegram_submit_code command without any pre-configured scope."
+commands.allow = ["telegram_submit_code"]
+
+[[permission]]
+identifier = "deny-telegram-submit-code"
+description = "Denies the telegram_submit_code command without any pre-configured scope."
+commands.deny = ["telegram_submit_code"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-telegram-retry-failed-media"
+description = "Enables the telegram_retry_failed_media command without any pre-configured scope."
+commands.allow = ["telegram_retry_failed_media"]
+
+[[permission]]
+identifier = "deny-telegram-retry-failed-media"
+description = "Denies the telegram_retry_failed_media command without any pre-configured scope."
+commands.deny = ["telegram_retry_failed_media"]

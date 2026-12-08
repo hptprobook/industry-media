@@ -1,0 +1,26 @@
+//! Tauri command handlers. Each command: typed input/output, validation, `AppError` mapping.
+//! Access is restricted by the capability files in `src-tauri/capabilities/`.
+
+pub mod albums;
+pub mod artwork;
+pub mod config;
+pub mod industry;
+pub mod jobs;
+pub mod library;
+pub mod recognition;
+pub mod system;
+pub mod telegram;
+pub mod telegram_media;
+pub mod upload;
+
+pub use albums::*;
+pub use artwork::*;
+pub use config::*;
+pub use industry::*;
+pub use jobs::*;
+pub use library::*;
+pub use recognition::*;
+pub use system::*;
+pub use telegram::*;
+pub use telegram_media::*;
+pub use upload::*;

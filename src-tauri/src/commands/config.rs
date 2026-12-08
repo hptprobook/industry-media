@@ -1,0 +1,93 @@
+use tauri::State;
+
+use crate::audit::{self, Actor};
+use crate::config::{store, AppConfig, ConfigUpdate};
+use crate::core::{AppResult, AppState};
+use crate::jobs::Category;
+use crate::telegram::download::QUOTA_REASON;
+
+#[tauri::command]
+pub async fn get_config(state: State<'_, AppState>) -> AppResult<AppConfig> {
+    Ok(state.config.read().await.clone())
+}
+
+#[tauri::command]
+pub async fn update_config(
+    state: State<'_, AppState>,
+    update: ConfigUpdate,
+) -> AppResult<AppConfig> {
+    let mut guard = state.config.write().await;
+    let next = guard.apply(update)?;
+    let changed = changed_fields(&guard, &next);
+    if changed.is_empty() {
+        return Ok(next);
+    }
+    let path = state.paths.config_file.clone();
+    let to_save = next.clone();
+    tauri::async_runtime::spawn_blocking(move || store::save(&path, &to_save))
+        .await
+        .map_err(|e| crate::core::AppError::Internal(e.to_string()))??;
+    *guard = next.clone();
+    drop(guard);
+    state.monitor.set_quota_mb(next.disk_quota_mb);
+    state
+        .jobs
+        .reschedule(Category::Download, QUOTA_REASON)
+        .await?;
+
+    tracing::info!(fields = ?changed, "config updated");
+    // Only field names are audited; values may include internal URLs.
+    audit::record(
+        &state.db,
+        Actor::User,
+        "config.updated",
+        Some("config"),
+        Some(&serde_json::json!({ "fields": changed })),
+    )
+    .await?;
+    Ok(next)
+}
+
+fn changed_fields(a: &AppConfig, b: &AppConfig) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if a.industry_base_url != b.industry_base_url {
+        out.push("industryBaseUrl");
+    }
+    if a.dry_run != b.dry_run {
+        out.push("dryRun");
+    }
+    if a.auto_upload_enabled != b.auto_upload_enabled {
+        out.push("autoUploadEnabled");
+    }
+    if a.recognition_concurrency != b.recognition_concurrency {
+        out.push("recognitionConcurrency");
+    }
+    if a.video_concurrency != b.video_concurrency {
+        out.push("videoConcurrency");
+    }
+    if a.disk_quota_mb != b.disk_quota_mb {
+        out.push("diskQuotaMb");
+    }
+    if a.retention_days != b.retention_days {
+        out.push("retentionDays");
+    }
+    if a.log_level != b.log_level {
+        out.push("logLevel");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_changed_fields() {
+        let a = AppConfig::default();
+        let mut b = a.clone();
+        assert!(changed_fields(&a, &b).is_empty());
+        b.retention_days = 3;
+        b.dry_run = false;
+        assert_eq!(changed_fields(&a, &b), vec!["dryRun", "retentionDays"]);
+    }
+}

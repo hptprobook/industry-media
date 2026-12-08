@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-telegram-restore"
+description = "Enables the telegram_restore command without any pre-configured scope."
+commands.allow = ["telegram_restore"]
+
+[[permission]]
+identifier = "deny-telegram-restore"
+description = "Denies the telegram_restore command without any pre-configured scope."
+commands.deny = ["telegram_restore"]

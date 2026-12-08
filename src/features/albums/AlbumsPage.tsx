@@ -1,0 +1,317 @@
+import { useRef, useState } from "react";
+import {
+  Button,
+  Card,
+  Checkbox,
+  Empty,
+  Flex,
+  Image,
+  Pagination,
+  Select,
+  Spin,
+  Tag,
+  Typography,
+} from "antd";
+import dayjs from "dayjs";
+import { QueryError } from "../../components/QueryError";
+import { VideoThumb } from "../../components/VideoThumb";
+import {
+  useAlbumAssign,
+  useAlbums,
+  useLibraryThumbnail,
+} from "../../hooks/queries";
+import type {
+  Album,
+  AlbumFile,
+  AlbumOrderChoice,
+  AlbumSuggestion,
+} from "../../types/api";
+
+const PAGE_SIZE = 10;
+const SIZE = 160;
+
+export function AlbumsPage() {
+  const [page, setPage] = useState(1);
+  const albums = useAlbums(PAGE_SIZE, (page - 1) * PAGE_SIZE);
+  const top = useRef<HTMLDivElement>(null);
+  const total = albums.data?.total ?? 0;
+  const showPage = (next: number) => {
+    setPage(next);
+    top.current?.scrollIntoView?.();
+  };
+  return (
+    <Flex ref={top} vertical gap={16}>
+      <Typography.Title level={3} style={{ margin: 0 }}>
+        Album
+      </Typography.Title>
+
+      {albums.error && (
+        <QueryError
+          error={albums.error}
+          title="Không đọc được danh sách album"
+        />
+      )}
+      {albums.isLoading && (
+        <Flex gap={8} align="center">
+          <Spin /> Đang gom album…
+        </Flex>
+      )}
+      {albums.data && total === 0 && (
+        <Empty description="Chưa có ảnh hay video nào được tải." />
+      )}
+      {albums.data?.items.map((album) => (
+        <AlbumCard key={album.key} album={album} orders={albums.data.orders} />
+      ))}
+      {total > PAGE_SIZE && (
+        <Pagination
+          align="end"
+          current={page}
+          pageSize={PAGE_SIZE}
+          total={total}
+          showSizeChanger={false}
+          onChange={showPage}
+        />
+      )}
+    </Flex>
+  );
+}
+
+function Status({ album }: { album: Album }) {
+  const given = album.files.filter((f) => f.assigned);
+  const orders = new Set(given.map((f) => f.assigned?.subBarcode)).size;
+  return (
+    <>
+      {album.downloading > 0 && (
+        <Tag color="processing">Đang tải {album.downloading}</Tag>
+      )}
+      {album.failed > 0 && <Tag color="error">Tải lỗi {album.failed}</Tag>}
+      {album.files.length > 0 &&
+        (orders > 1 ? (
+          <Tag color="warning">Nhiều đơn ({orders})</Tag>
+        ) : orders === 0 ? (
+          <Tag>Chưa gán</Tag>
+        ) : given.length < album.files.length ? (
+          <Tag color="gold">
+            Gán một phần {given.length}/{album.files.length}
+          </Tag>
+        ) : (
+          <Tag color="success">Đã gán 1 đơn</Tag>
+        ))}
+    </>
+  );
+}
+
+function AlbumCard({
+  album,
+  orders,
+}: {
+  album: Album;
+  orders: AlbumOrderChoice[];
+}) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const [order, setOrder] = useState<string>();
+  const assign = useAlbumAssign();
+  // A file can disappear (deleted, liked) while it is selected.
+  const picked = album.files.filter((f) => selected.includes(f.mediaId));
+  const mediaIds = picked.map((f) => f.mediaId);
+  const codeOf = (subBarcode: string) =>
+    orders.find((o) => o.subBarcode === subBarcode)?.pwOrderId ?? "không mã";
+  const save = (subBarcode: string | undefined, ids: string[]) =>
+    assign.mutate(
+      { ...(subBarcode !== undefined && { subBarcode }), mediaIds: ids },
+      { onSuccess: () => setSelected([]) },
+    );
+
+  // Unassigned files by their first suggestion, to accept in one go.
+  const proposed = new Map<string, string[]>();
+  for (const file of album.files) {
+    const first = file.suggestions[0];
+    if (first)
+      proposed.set(first.subBarcode, [
+        ...(proposed.get(first.subBarcode) ?? []),
+        file.mediaId,
+      ]);
+  }
+
+  return (
+    <Card
+      size="small"
+      title={
+        <Flex gap={8} align="center" wrap>
+          <Typography.Text>
+            {dayjs(album.messageDate).format("DD/MM HH:mm")} · {album.chatTitle}
+          </Typography.Text>
+          <Status album={album} />
+        </Flex>
+      }
+    >
+      <Flex vertical gap={12}>
+        {album.caption && (
+          <Typography.Text type="secondary">{album.caption}</Typography.Text>
+        )}
+        {assign.error && (
+          <QueryError error={assign.error} title="Không lưu được" />
+        )}
+        {album.files.length === 0 && (
+          <Typography.Text type="secondary">
+            Chưa có file nào tải xong.
+          </Typography.Text>
+        )}
+        {album.files.length > 0 && (
+          <Flex gap={8} align="center" wrap>
+            <Checkbox
+              checked={picked.length === album.files.length}
+              indeterminate={
+                picked.length > 0 && picked.length < album.files.length
+              }
+              onChange={(e) =>
+                setSelected(
+                  e.target.checked ? album.files.map((f) => f.mediaId) : [],
+                )
+              }
+            >
+              Chọn hết ({picked.length}/{album.files.length})
+            </Checkbox>
+            <Select
+              aria-label="Đơn để gán"
+              placeholder="Chọn đơn theo mã"
+              style={{ width: 260 }}
+              showSearch={{ optionFilterProp: "code" }}
+              value={order}
+              onChange={setOrder}
+              listItemHeight={56}
+              options={orders.map((o) => ({
+                value: o.subBarcode,
+                code: o.pwOrderId ?? "",
+                label: (
+                  <Flex gap={8} align="center">
+                    {o.picture && (
+                      <img
+                        src={o.picture}
+                        alt=""
+                        width={40}
+                        height={40}
+                        style={{ objectFit: "contain" }}
+                      />
+                    )}
+                    {o.pwOrderId ?? "không mã"}
+                  </Flex>
+                ),
+              }))}
+            />
+            <Button
+              type="primary"
+              disabled={!order || picked.length === 0}
+              loading={assign.isPending}
+              onClick={() => save(order, mediaIds)}
+            >
+              Gán đơn
+            </Button>
+            <Button
+              disabled={assign.isPending || !picked.some((f) => f.assigned)}
+              onClick={() => save(undefined, mediaIds)}
+            >
+              Bỏ gán
+            </Button>
+          </Flex>
+        )}
+        {proposed.size > 0 && (
+          <Flex gap={8} wrap>
+            {[...proposed].map(([subBarcode, ids]) => (
+              <Button
+                key={subBarcode}
+                size="small"
+                disabled={assign.isPending}
+                onClick={() => save(subBarcode, ids)}
+              >
+                Gán {ids.length} file gợi ý cho {codeOf(subBarcode)}
+              </Button>
+            ))}
+          </Flex>
+        )}
+        <Flex gap={12} wrap>
+          {album.files.map((file, i) => (
+            <FileTile
+              key={file.mediaId}
+              file={file}
+              number={i + 1}
+              checked={selected.includes(file.mediaId)}
+              codeOf={codeOf}
+              onCheck={(on) =>
+                setSelected((now) =>
+                  on
+                    ? [...now, file.mediaId]
+                    : now.filter((id) => id !== file.mediaId),
+                )
+              }
+            />
+          ))}
+        </Flex>
+      </Flex>
+    </Card>
+  );
+}
+
+function FileTile({
+  file,
+  number,
+  checked,
+  codeOf,
+  onCheck,
+}: {
+  file: AlbumFile;
+  number: number;
+  checked: boolean;
+  codeOf: (subBarcode: string) => string;
+  onCheck: (checked: boolean) => void;
+}) {
+  const picture = useLibraryThumbnail(file.mediaId).data ?? null;
+  const video = file.mimeType.startsWith("video/");
+  const evidence = ({ words, detailMatches }: AlbumSuggestion) =>
+    words.length > 0
+      ? `“${words.join(" ")}”`
+      : detailMatches
+        ? `${detailMatches} điểm khớp`
+        : undefined;
+  return (
+    <Flex vertical gap={4} style={{ width: SIZE }}>
+      {video ? (
+        <VideoThumb
+          mediaId={file.mediaId}
+          mimeType={file.mimeType}
+          picture={picture}
+          label={`video ${number}`}
+          width={SIZE}
+          height={SIZE}
+        />
+      ) : picture ? (
+        <Image
+          width={SIZE}
+          height={SIZE}
+          style={{ objectFit: "cover" }}
+          src={picture}
+          alt={`File ${number}`}
+        />
+      ) : (
+        <div style={{ width: SIZE, height: SIZE, background: "#f5f5f5" }} />
+      )}
+      <Checkbox checked={checked} onChange={(e) => onCheck(e.target.checked)}>
+        File {number}
+        {video && " · video"}
+      </Checkbox>
+      {file.assigned && (
+        <Tag color="success">Đơn {file.assigned.pwOrderId ?? "không mã"}</Tag>
+      )}
+      {file.suggestions.map((s) => (
+        <Typography.Text
+          key={s.subBarcode}
+          type="secondary"
+          ellipsis
+          title={evidence(s) ?? ""}
+        >
+          Gợi ý {codeOf(s.subBarcode)} · {evidence(s)}
+        </Typography.Text>
+      ))}
+    </Flex>
+  );
+}

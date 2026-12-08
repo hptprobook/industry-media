@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-library-video"
+description = "Enables the library_video command without any pre-configured scope."
+commands.allow = ["library_video"]
+
+[[permission]]
+identifier = "deny-library-video"
+description = "Denies the library_video command without any pre-configured scope."
+commands.deny = ["library_video"]

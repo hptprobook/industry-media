@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-telegram-logout"
+description = "Enables the telegram_logout command without any pre-configured scope."
+commands.allow = ["telegram_logout"]
+
+[[permission]]
+identifier = "deny-telegram-logout"
+description = "Denies the telegram_logout command without any pre-configured scope."
+commands.deny = ["telegram_logout"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-order-media"
+description = "Enables the order_media command without any pre-configured scope."
+commands.allow = ["order_media"]
+
+[[permission]]
+identifier = "deny-order-media"
+description = "Denies the order_media command without any pre-configured scope."
+commands.deny = ["order_media"]

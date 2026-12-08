@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artwork-confirm"
+description = "Enables the artwork_confirm command without any pre-configured scope."
+commands.allow = ["artwork_confirm"]
+
+[[permission]]
+identifier = "deny-artwork-confirm"
+description = "Denies the artwork_confirm command without any pre-configured scope."
+commands.deny = ["artwork_confirm"]

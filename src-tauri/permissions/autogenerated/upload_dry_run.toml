@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-upload-dry-run"
+description = "Enables the upload_dry_run command without any pre-configured scope."
+commands.allow = ["upload_dry_run"]
+
+[[permission]]
+identifier = "deny-upload-dry-run"
+description = "Denies the upload_dry_run command without any pre-configured scope."
+commands.deny = ["upload_dry_run"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-check-secure-storage"
+description = "Enables the check_secure_storage command without any pre-configured scope."
+commands.allow = ["check_secure_storage"]
+
+[[permission]]
+identifier = "deny-check-secure-storage"
+description = "Denies the check_secure_storage command without any pre-configured scope."
+commands.deny = ["check_secure_storage"]

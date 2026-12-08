@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-telegram-set-chat-monitored"
+description = "Enables the telegram_set_chat_monitored command without any pre-configured scope."
+commands.allow = ["telegram_set_chat_monitored"]
+
+[[permission]]
+identifier = "deny-telegram-set-chat-monitored"
+description = "Denies the telegram_set_chat_monitored command without any pre-configured scope."
+commands.deny = ["telegram_set_chat_monitored"]

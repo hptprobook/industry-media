@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-industry-test-connection"
+description = "Enables the industry_test_connection command without any pre-configured scope."
+commands.allow = ["industry_test_connection"]
+
+[[permission]]
+identifier = "deny-industry-test-connection"
+description = "Denies the industry_test_connection command without any pre-configured scope."
+commands.deny = ["industry_test_connection"]

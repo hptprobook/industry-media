@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-jobs-retry-failed"
+description = "Enables the jobs_retry_failed command without any pre-configured scope."
+commands.allow = ["jobs_retry_failed"]
+
+[[permission]]
+identifier = "deny-jobs-retry-failed"
+description = "Denies the jobs_retry_failed command without any pre-configured scope."
+commands.deny = ["jobs_retry_failed"]
