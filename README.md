@@ -171,4 +171,4 @@ Trong data dir: `config.json`, `db/app.sqlite`, `sessions/` (0700), `media/origi
 
 ## Bản cài Windows
 
-GitHub Actions (`.github/workflows/windows.yml`) build file cài NSIS khi push lên `main` (trừ khi chỉ đổi tài liệu), hoặc bấm *Run workflow*. Tải ở trang lần chạy, mục *Artifacts* → `industry-media-windows`. File chưa ký số. Bản Windows không đọc được chữ trong ảnh; xử lý video cần FFmpeg trong `PATH`.
+GitHub Actions (`.github/workflows/windows.yml`) build file cài NSIS khi push lên `main` (trừ khi chỉ đổi tài liệu), hoặc bấm *Run workflow*. Tải file `.exe` ở [Releases](https://github.com/hptprobook/industry-media/releases/latest) (không cần đăng nhập), hoặc ở trang lần chạy, mục *Artifacts* → `industry-media-windows`. File chưa ký số. Bản Windows không đọc được chữ trong ảnh; xử lý video cần FFmpeg trong `PATH`.

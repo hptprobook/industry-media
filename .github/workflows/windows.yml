@@ -37,3 +37,23 @@ jobs:
           name: industry-media-windows
           path: src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: industry-media-windows
+      - run: >
+          gh release create "build-$GITHUB_RUN_NUMBER" *.exe
+          --repo "$GITHUB_REPOSITORY"
+          --target "$GITHUB_SHA"
+          --title "Windows build $GITHUB_RUN_NUMBER"
+          --notes "Unsigned Windows installer. Not tried on a Windows machine."
+          --latest
+        env:
+          GH_TOKEN: ${{ github.token }}
