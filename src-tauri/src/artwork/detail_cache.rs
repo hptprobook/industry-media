@@ -10,7 +10,7 @@ use sqlx::SqlitePool;
 
 use super::local_features::{self, Evidence, Extractor, Features, SHORTLIST};
 use super::matching::Matching;
-use super::{frames, sync};
+use super::{cutout, frames, sync};
 
 async fn model() -> Result<Arc<Extractor>, String> {
     static MODEL: tokio::sync::OnceCell<Arc<Extractor>> = tokio::sync::OnceCell::const_new();
@@ -146,6 +146,66 @@ async fn features(
     Ok(found)
 }
 
+/// Second look for a product that is small in the frame: crop both pictures around the agreeing
+/// points and compare again, with the design taken off its sheet and then with the whole artwork.
+/// `artwork` and `frames_seen` are the descriptors of those two files.
+async fn closer_look(
+    model: Arc<Extractor>,
+    artwork: Arc<Vec<Features>>,
+    frames_seen: Arc<Vec<Features>>,
+    artwork_file: &Path,
+    media_file: &Path,
+    mime: &str,
+) -> Result<Option<Evidence>, String> {
+    // Decoding (FFmpeg for a video) is only worth it when some frame looked promising.
+    let promising = {
+        let (artwork, frames_seen) = (artwork.clone(), frames_seen.clone());
+        tokio::task::spawn_blocking(move || {
+            local_features::zoom_target(&artwork, &frames_seen).is_some()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    };
+    if !promising {
+        return Ok(None);
+    }
+    let decode = |e: frames::FrameError| e.code().to_string();
+    let drawings = frames::media_images(artwork_file, "image/jpeg")
+        .await
+        .map_err(decode)?;
+    let images = frames::media_images(media_file, mime)
+        .await
+        .map_err(decode)?;
+    tokio::task::spawn_blocking(move || {
+        let Some(whole) = drawings.first() else {
+            return Ok(None);
+        };
+        for drawing in cutout::design_view(whole).iter().chain([whole]) {
+            let features = [model.extract(drawing)?];
+            let Some(target) = local_features::zoom_target(&features, &frames_seen) else {
+                continue;
+            };
+            let Some(photo) = images.get(target.frame) else {
+                continue;
+            };
+            let (Some(drawing), Some(photo)) = (
+                local_features::zoom(drawing, target.artwork_region),
+                local_features::zoom(photo, target.frame_region),
+            ) else {
+                continue;
+            };
+            let evidence =
+                local_features::compare(&model.extract(&drawing)?, &model.extract(&photo)?);
+            if evidence.confirmed_closer() {
+                return Ok(Some(evidence));
+            }
+        }
+        Ok(None)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 pub async fn index(db: &SqlitePool, cache: &Path, media_dir: &Path) -> Result<(), String> {
     index_some(db, cache, media_dir, None).await
 }
@@ -190,11 +250,12 @@ async fn index_some(
     let mut changed = 0;
     for order in &matching.orders {
         let ranked = matching.candidates(order);
-        // OCR remains the stronger discriminator for named designs. Do not dilute its ranking.
-        if ranked.iter().any(|r| !r.words.is_empty()) {
-            continue;
-        }
-        for candidate in ranked.into_iter().take(SHORTLIST) {
+        // OCR settles only its own media. Keep the full geometry budget for the other media.
+        for candidate in ranked
+            .into_iter()
+            .filter(|r| r.words.is_empty())
+            .take(SHORTLIST)
+        {
             let id = &candidate.media.info.id;
             if only.is_some_and(|only| only != id) {
                 continue;
@@ -251,10 +312,27 @@ async fn index_some(
                 }
                 let a = memory[&art_key].clone();
                 let b = memory[&media_key].clone();
-                let best =
+                let mut best = {
+                    let (a, b) = (a.clone(), b.clone());
                     tokio::task::spawn_blocking(move || local_features::compare_views(&a, &b))
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| e.to_string())?
+                };
+                if !best.verified() {
+                    let path = crate::storage::safe_join(media_dir, relative)
+                        .map_err(|e| e.code().to_string())?;
+                    let full = sync::full_artwork_path(cache, sha);
+                    let drawing = if full.is_file() {
+                        full
+                    } else {
+                        sync::thumb_path(cache, sha)
+                    };
+                    match closer_look(model.clone(), a, b, &drawing, &path, mime).await {
+                        Ok(Some(found)) => best = found,
+                        Ok(None) => {}
+                        Err(e) => tracing::warn!(error = %e, "closer look failed"),
+                    }
+                }
                 // A cleanup may have removed this media while the CPU worker was running.
                 if crate::telegram::library::file_of(db, id)
                     .await
@@ -324,6 +402,88 @@ pub async fn cache_images(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn text_matches_do_not_skip_or_consume_the_geometry_shortlist() {
+        use crate::artwork::store::{self, NewOrder};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::database::open(&dir.path().join("app.sqlite"))
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO telegram_chats(account_id,chat_id,kind,title) VALUES(1,2,'group','test')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        store::replace_orders(
+            &db,
+            &[NewOrder {
+                sub_barcode: "order".into(),
+                pw_order_id: None,
+                order_name: None,
+                product_type: None,
+                sku: None,
+                refs: vec![("design", "https://example.com/art.png".into())],
+            }],
+        )
+        .await
+        .unwrap();
+        let vectors = vec![vec![1.0, 0.0]];
+        store::save_ready(&db, "https://example.com/art.png", "sha", &vectors)
+            .await
+            .unwrap();
+        store::save_artwork_text(&db, "sha", "MASON").await.unwrap();
+        tokio::fs::create_dir_all(root(dir.path())).await.unwrap();
+        let descriptors = vec![Features {
+            points: (0..25)
+                .map(|i| [(i % 5) as f32 * 0.2 + 0.05, (i / 5) as f32 * 0.2 + 0.05])
+                .collect(),
+            descriptors: (0..25)
+                .map(|i| {
+                    let mut d = vec![0.0; 64];
+                    d[i] = 1.0;
+                    d
+                })
+                .collect(),
+        }];
+        write(&feature_path(dir.path(), "art:sha"), &descriptors)
+            .await
+            .unwrap();
+        // More OCR hits than the shortlist limit, followed by two unreadable media.
+        for n in 0..SHORTLIST + 3 {
+            let id = format!("media-{n}");
+            sqlx::query("INSERT INTO telegram_media(id,account_id,chat_id,message_id,message_date,media_type,mime_type,local_file_path,download_status)
+                    VALUES(?1,1,2,?2,'2026-12-08','photo','image/jpeg',?1,'completed')")
+                    .bind(&id).bind(n as i64).execute(&db).await.unwrap();
+            store::save_media(&db, &id, Ok(&vectors)).await.unwrap();
+            store::save_media_text(&db, &id, Ok(if n <= SHORTLIST { "MASON" } else { "" }))
+                .await
+                .unwrap();
+            if n > SHORTLIST {
+                write(
+                    &feature_path(dir.path(), &format!("media:{id}")),
+                    &descriptors,
+                )
+                .await
+                .unwrap();
+            }
+        }
+        let last = format!("media-{}", SHORTLIST + 2);
+        // Realtime scanning of just the new media must work with an existing OCR hit too.
+        index_media(&db, dir.path(), dir.path(), &last)
+            .await
+            .unwrap();
+        assert!(load(&db).await.unwrap().pairs[&key("sha", &last)].verified());
+        index(&db, dir.path(), dir.path()).await.unwrap();
+        let scores = load(&db).await.unwrap();
+        assert_eq!(scores.pairs.len(), 2);
+        assert!(scores.pairs.values().all(|e| e.verified()));
+        let matching = Matching::load(&db).await.unwrap();
+        assert_eq!(matching.ranked(&matching.orders[0]).len(), SHORTLIST + 3);
+    }
+
     #[tokio::test]
     async fn evidence_is_shared_by_screens_and_removed_with_media() {
         let dir = tempfile::tempdir().unwrap();

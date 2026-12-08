@@ -117,12 +117,31 @@ impl Evidence {
             && self.inliers as f32 / self.matches.max(1) as f32 >= 0.35
             && self.coverage >= 0.08
     }
+
+    /// Nearly all matches agree but they cover too little: typically a product that is small in the
+    /// photo. Worth a closer look; never a match by itself.
+    pub fn promising(self) -> bool {
+        !self.verified() && self.inliers >= 12 && self.inliers as f32 >= 0.6 * self.matches as f32
+    }
+
+    /// The rule for a second look. Cropping both pictures makes coverage easy to reach, so far more
+    /// points have to agree.
+    pub fn confirmed_closer(self) -> bool {
+        self.verified() && self.inliers >= 30 && self.inliers as f32 >= 0.6 * self.matches as f32
+    }
 }
+
+/// Left, top, right, bottom of the agreeing points in the second picture, as fractions of it.
+pub type Region = [f32; 4];
 
 /// Mutual nearest neighbours with an ambiguity check reject repeated motifs before RANSAC.
 pub fn compare(a: &Features, b: &Features) -> Evidence {
+    locate(a, b).0
+}
+
+fn locate(a: &Features, b: &Features) -> (Evidence, Region) {
     if !a.valid() || !b.valid() || a.descriptors.len() < 4 || b.descriptors.len() < 4 {
-        return Evidence::default();
+        return Default::default();
     }
     let mut forward = Vec::new();
     let mut reverse = vec![(0usize, f32::NEG_INFINITY); b.descriptors.len()];
@@ -177,13 +196,14 @@ pub fn compare_views(a: &[Features], b: &[Features]) -> Evidence {
         .unwrap_or_default()
 }
 
-fn geometric(pairs: &[([f32; 2], [f32; 2])]) -> Evidence {
+fn geometric(pairs: &[([f32; 2], [f32; 2])]) -> (Evidence, Region) {
     let mut result = Evidence {
         matches: pairs.len(),
         ..Evidence::default()
     };
+    let mut region = Region::default();
     if pairs.len() < 4 {
-        return result;
+        return (result, region);
     }
     let mut seed = 0x1abc1234_u64;
     for _ in 0..128 {
@@ -233,9 +253,58 @@ fn geometric(pairs: &[([f32; 2], [f32; 2])]) -> Evidence {
             result.inliers = kept.len();
             result.coverage =
                 (bounds(0, false) * bounds(1, false)).min(bounds(0, true) * bounds(1, true));
+            region = kept.iter().fold([1.0, 1.0, 0.0, 0.0], |r: Region, (_, b)| {
+                [
+                    r[0].min(b[0]),
+                    r[1].min(b[1]),
+                    r[2].max(b[0]),
+                    r[3].max(b[1]),
+                ]
+            });
         }
     }
-    result
+    (result, region)
+}
+
+/// Where to look again: the promising pair with the most agreeing points.
+pub struct Target {
+    pub frame: usize,
+    pub artwork_region: Region,
+    pub frame_region: Region,
+}
+
+pub fn zoom_target(artwork: &[Features], frames: &[Features]) -> Option<Target> {
+    let (i, j, region) = artwork
+        .iter()
+        .enumerate()
+        .flat_map(|(i, a)| {
+            frames
+                .iter()
+                .enumerate()
+                .map(move |(j, b)| (i, j, locate(a, b)))
+        })
+        .filter(|(_, _, (evidence, _))| evidence.promising())
+        .max_by_key(|(_, _, (evidence, _))| evidence.inliers)
+        .map(|(i, j, (_, region))| (i, j, region))?;
+    Some(Target {
+        frame: j,
+        artwork_region: locate(&frames[j], &artwork[i]).1,
+        frame_region: region,
+    })
+}
+
+/// The part of a picture around `region`, with a margin of a quarter of its size on each side.
+pub fn zoom(frame: &DynamicImage, region: Region) -> Option<DynamicImage> {
+    let [left, top, right, bottom] = region;
+    let (x, y) = ((right - left) * 0.25, (bottom - top) * 0.25);
+    let pixel = |v: f32, size: u32| (v.clamp(0.0, 1.0) * size as f32) as u32;
+    let (x0, y0) = (
+        pixel(left - x, frame.width()),
+        pixel(top - y, frame.height()),
+    );
+    let width = pixel(right + x, frame.width()).saturating_sub(x0);
+    let height = pixel(bottom + y, frame.height()).saturating_sub(y0);
+    (width >= 64 && height >= 64).then(|| frame.crop_imm(x0, y0, width, height))
 }
 
 #[cfg(test)]
@@ -276,13 +345,35 @@ mod tests {
                 (p, [p[0] * 0.7 + 0.1, p[1] * 0.8 + 0.05])
             })
             .collect();
-        assert!(geometric(&pairs).verified());
-        assert!(!geometric(&pairs[..4]).verified());
+        assert!(geometric(&pairs).0.verified());
+        assert!(!geometric(&pairs[..4]).0.verified());
         let clustered: Vec<_> = pairs
             .iter()
             .map(|(a, b)| ([a[0] * 0.01, a[1] * 0.01], [b[0] * 0.01, b[1] * 0.01]))
             .collect();
-        assert!(!geometric(&clustered).verified());
+        assert!(!geometric(&clustered).0.verified());
+    }
+    #[test]
+    fn a_small_product_is_located_and_cropped_but_not_accepted() {
+        let pairs: Vec<_> = (0..25)
+            .map(|i| {
+                let p = [(i % 5) as f32 / 5.0 + 0.05, (i / 5) as f32 / 5.0 + 0.05];
+                (p, [p[0] * 0.2 + 0.4, p[1] * 0.2 + 0.6])
+            })
+            .collect();
+        let (evidence, region) = geometric(&pairs);
+        assert!(evidence.promising() && !evidence.verified());
+        assert!((region[0] - 0.41).abs() < 0.001 && (region[3] - 0.77).abs() < 0.001);
+        let frame = DynamicImage::ImageRgb8(image::RgbImage::new(1000, 1000));
+        let crop = zoom(&frame, region).unwrap();
+        assert!((238..=241).contains(&crop.width()));
+        assert!(zoom(&frame, [0.5, 0.5, 0.51, 0.51]).is_none());
+        let weak = Evidence {
+            matches: 40,
+            inliers: 15,
+            coverage: 0.02,
+        };
+        assert!(!weak.promising());
     }
     #[test]
     fn embedded_model_runs_on_cpu() {
