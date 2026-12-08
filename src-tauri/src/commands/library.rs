@@ -15,6 +15,8 @@ const KINDS: [&str; 3] = ["all", "image", "video"];
 const MAX_DELETE: usize = 5_000;
 /// The whole file is held in memory while it plays.
 const MAX_PLAYABLE_BYTES: u64 = 200 * 1024 * 1024;
+/// A photo larger than this is shown through its preview instead.
+const MAX_PHOTO_BYTES: u64 = 20 * 1024 * 1024;
 /// A video preview runs FFmpeg, so only a few are made at once.
 static PREVIEWS: Semaphore = Semaphore::const_new(2);
 
@@ -46,7 +48,14 @@ pub async fn library_ids(state: State<'_, AppState>, kind: String) -> AppResult<
     library::ids(&state.db, checked(&kind)?).await
 }
 
-/// A small JPEG of the photo, or of a video's first frame. `None` when it cannot be made.
+fn data_url(mime: &str, bytes: &[u8]) -> String {
+    format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+/// The photo as downloaded, or a JPEG of a video's first frame. `None` when it cannot be made.
 #[tauri::command]
 pub async fn library_thumbnail(
     state: State<'_, AppState>,
@@ -55,6 +64,15 @@ pub async fn library_thumbnail(
     let Some((relative, mime)) = library::file_of(&state.db, &media_id).await? else {
         return Ok(None);
     };
+    if ["image/jpeg", "image/png", "image/webp"].contains(&mime.as_str()) {
+        let path = safe_join(&state.paths.media_original_dir, &relative)?;
+        let small_enough = tokio::fs::metadata(&path)
+            .await
+            .is_ok_and(|m| m.len() <= MAX_PHOTO_BYTES);
+        if small_enough {
+            return Ok(Some(data_url(&mime, &tokio::fs::read(path).await?)));
+        }
+    }
     let _permit = PREVIEWS.acquire().await.ok();
     let Some(path) = sync::ensure_media_thumb(
         &state.paths.media_original_dir,
@@ -67,11 +85,7 @@ pub async fn library_thumbnail(
     else {
         return Ok(None);
     };
-    let jpeg = tokio::fs::read(path).await?;
-    Ok(Some(format!(
-        "data:image/jpeg;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(jpeg)
-    )))
+    Ok(Some(data_url("image/jpeg", &tokio::fs::read(path).await?)))
 }
 
 /// The bytes of one downloaded video, for playing it inside the app. Only a file the library

@@ -28,7 +28,7 @@ import type {
 } from "../../types/api";
 
 const PAGE_SIZE = 10;
-const SIZE = 160;
+const SIZE = 280;
 
 export function AlbumsPage() {
   const [page, setPage] = useState(1);

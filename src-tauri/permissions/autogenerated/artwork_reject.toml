@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artwork-reject"
+description = "Enables the artwork_reject command without any pre-configured scope."
+commands.allow = ["artwork_reject"]
+
+[[permission]]
+identifier = "deny-artwork-reject"
+description = "Denies the artwork_reject command without any pre-configured scope."
+commands.deny = ["artwork_reject"]

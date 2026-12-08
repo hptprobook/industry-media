@@ -43,6 +43,8 @@ const COMMANDS: &[&str] = &[
     "artwork_orders",
     "artwork_confirm",
     "artwork_confirm_all",
+    "artwork_reject",
+    "artwork_restore_rejected",
     "library_list",
     "library_ids",
     "library_thumbnail",

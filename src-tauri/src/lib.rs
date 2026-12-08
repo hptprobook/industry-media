@@ -93,6 +93,8 @@ pub fn run() {
             commands::artwork_orders,
             commands::artwork_confirm,
             commands::artwork_confirm_all,
+            commands::artwork_reject,
+            commands::artwork_restore_rejected,
             commands::library_list,
             commands::library_ids,
             commands::library_thumbnail,

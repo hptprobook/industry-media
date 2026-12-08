@@ -27,7 +27,7 @@ import type {
 } from "../../types/api";
 import { replaced } from "./replaced";
 
-const SIZE = 120;
+const SIZE = 180;
 const VERDICTS: Record<UploadVerdict, { label: string; color: string }> = {
   upload: { label: "Sẽ upload", color: "success" },
   review: { label: "Cần xem lại", color: "warning" },

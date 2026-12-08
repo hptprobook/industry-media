@@ -36,6 +36,7 @@ mod tests {
             },
             frames: vec![vec![score, (1.0 - score * score).sqrt()]],
             text: text.into(),
+            rejected: Vec::new(),
         };
         Matching {
             orders: vec![OrderArtwork {
@@ -79,6 +80,23 @@ mod tests {
         assert_eq!(m.ranked(&m.orders[0]).len(), 0);
         let text = fixture(vec!["MASON".into()]);
         assert_eq!(text.ranked(&text.orders[0])[0].media.info.id, "look-alike");
+    }
+
+    #[test]
+    fn media_marked_wrong_leaves_that_order_only_unless_chosen_again() {
+        let mut m = fixture(vec!["MASON".into()]);
+        m.media[0].rejected = vec!["another-order".into()];
+        assert_eq!(m.ranked(&m.orders[0]).len(), 1);
+        m.media[0].rejected = vec!["order".into()];
+        // Nothing else carries the words, so the look-alike check takes over.
+        let ids: Vec<_> = m
+            .ranked(&m.orders[0])
+            .iter()
+            .map(|r| r.media.info.id.clone())
+            .collect();
+        assert_eq!(ids, ["detail"]);
+        m.media[0].info.confirmed_sub_barcode = Some("order".into());
+        assert_eq!(m.ranked(&m.orders[0])[0].media.info.id, "look-alike");
     }
 
     #[test]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artwork-restore-rejected"
+description = "Enables the artwork_restore_rejected command without any pre-configured scope."
+commands.allow = ["artwork_restore_rejected"]
+
+[[permission]]
+identifier = "deny-artwork-restore-rejected"
+description = "Denies the artwork_restore_rejected command without any pre-configured scope."
+commands.deny = ["artwork_restore_rejected"]

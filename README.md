@@ -60,6 +60,10 @@ Hai việc chạy song song: Telegram bị FLOOD_WAIT hoặc mất kết nối k
 Cần phiên đăng nhập Industry còn hạn. Việc trích XFeat chạy qua hàng đợi riêng, tối đa một lượt đang chạy
 và một lượt chờ, dùng lại cache hiện có. Đơn đã upload và dọn xong không tự quay lại; nhập mã đơn để mở lại khi cần.
 
+### Ảnh khớp nhầm
+
+Trong "So artwork", bấm **Nhầm, không phải đơn này** trên một ảnh: ảnh đó không được gợi ý cho đơn đó nữa (cả ở trang Album), còn các đơn khác vẫn được so như cũ. **Hoàn tác** trên thẻ đơn lấy lại mọi ảnh đã báo nhầm của đơn. Nếu sau đó bạn tự gán ảnh cho đơn (ở trang Album), lựa chọn gán được ưu tiên.
+
 ## Ảnh & video
 
 Trang **Ảnh & video** liệt kê file đã tải, lọc theo ảnh/video, xoá một hoặc nhiều. Video có nút play, bấm để xem trong app (tối đa 200 MB). Xoá là xoá hẳn file trên

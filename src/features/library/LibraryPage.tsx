@@ -160,7 +160,7 @@ export function LibraryPage() {
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))",
           gap: 12,
         }}
       >
@@ -209,7 +209,7 @@ function Tile({ item, checked, onCheck, onDelete }: TileProps) {
         <Flex
           justify="center"
           align="center"
-          style={{ height: 180, background: "#fafafa" }}
+          style={{ height: 300, background: "#fafafa" }}
         >
           {thumbnail.isLoading ? (
             <Spin />
@@ -220,7 +220,7 @@ function Tile({ item, checked, onCheck, onDelete }: TileProps) {
               picture={thumbnail.data ?? null}
               label={`${video ? "video" : "Ảnh"} ${date}`}
               width="100%"
-              height={180}
+              height={300}
               fit="contain"
             />
           )}

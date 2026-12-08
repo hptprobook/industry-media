@@ -12,6 +12,7 @@ import type {
   ScanListQuery,
   ArtworkConfirmAllInput,
   ArtworkConfirmInput,
+  ArtworkRejectInput,
   LibraryQuery,
 } from "../types/api";
 
@@ -341,6 +342,17 @@ export function useArtworkConfirm() {
       void qc.invalidateQueries({ queryKey: ["artwork", "orders"] });
       void qc.invalidateQueries({ queryKey: ["orderMedia"] });
     },
+  });
+}
+
+/** Marks one media as wrong for an order, or takes back every such answer of an order. */
+export function useArtworkReject() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: ArtworkRejectInput | { restore: string }) =>
+      "restore" in input ? backend.artworkRestoreRejected(input.restore) : backend.artworkReject(input),
+    // Stays pending until the lists are redrawn, so nothing is clicked on an outdated one.
+    onSuccess: () => Promise.all(["artwork", "albums"].map((key) => qc.invalidateQueries({ queryKey: [key] }))),
   });
 }
 

@@ -111,6 +111,8 @@ pub struct ArtworkOrderMatch {
     /// Words read in the artwork. Not empty: photos are matched by text only.
     pub words: Vec<String>,
     pub photos: Vec<Photo>,
+    /// Media the user marked as wrong for this order.
+    pub rejected: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -171,9 +173,19 @@ pub async fn artwork_orders(
         }
         let mut thumbs = Vec::new();
         for sha in order.hashes() {
-            thumbs.extend(data_url(sync::thumb_path(cache, sha)).await);
+            let full = data_url(sync::full_artwork_path(cache, sha)).await;
+            thumbs.extend(match full {
+                Some(full) => Some(full),
+                None => data_url(sync::thumb_path(cache, sha)).await,
+            });
         }
+        let rejected = matching
+            .media
+            .iter()
+            .filter(|m| m.rejected.contains(&order.order.sub_barcode))
+            .count();
         items.push(ArtworkOrderMatch {
+            rejected,
             words: order.searched().concat(),
             order: order.order.clone(),
             artwork: thumbs,
@@ -213,6 +225,30 @@ pub async fn artwork_confirm(state: State<'_, AppState>, input: ConfirmInput) ->
         }
         _ => Err(invalid()),
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RejectInput {
+    pub media_id: String,
+    pub sub_barcode: String,
+}
+
+/// The user's "this is not the product of that order".
+#[tauri::command]
+pub async fn artwork_reject(state: State<'_, AppState>, input: RejectInput) -> AppResult<()> {
+    if !store::order_exists(&state.db, &input.sub_barcode).await? {
+        return Err(AppError::Validation("Đơn không còn trong danh sách".into()));
+    }
+    store::reject(&state.db, &input.media_id, &input.sub_barcode).await
+}
+
+#[tauri::command]
+pub async fn artwork_restore_rejected(
+    state: State<'_, AppState>,
+    sub_barcode: String,
+) -> AppResult<()> {
+    store::restore_rejected(&state.db, &sub_barcode).await
 }
 
 #[derive(Debug, Deserialize)]

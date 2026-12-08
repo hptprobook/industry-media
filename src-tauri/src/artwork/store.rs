@@ -443,6 +443,8 @@ pub struct MediaVectors {
     /// Empty until the media is embedded.
     pub frames: Vec<Vec<f32>>,
     pub text: String,
+    /// Orders the user said this media does not belong to.
+    pub rejected: Vec<String>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -481,11 +483,20 @@ pub async fn media_vectors(db: &SqlitePool) -> AppResult<Vec<MediaVectors>> {
     .bind(MODEL_VERSION)
     .fetch_all(db)
     .await?;
+    let mut rejected: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let pairs: Vec<(String, String)> =
+        sqlx::query_as("SELECT media_id, sub_barcode FROM artwork_rejections")
+            .fetch_all(db)
+            .await?;
+    for (media_id, sub_barcode) in pairs {
+        rejected.entry(media_id).or_default().push(sub_barcode);
+    }
     Ok(rows
         .into_iter()
         .map(|row| {
             let all = floats(row.vectors.as_deref().unwrap_or_default());
             MediaVectors {
+                rejected: rejected.remove(&row.info.id).unwrap_or_default(),
                 info: row.info,
                 frames: split(&all, row.frame_count),
                 text: row.text,
@@ -503,6 +514,28 @@ pub async fn orders(db: &SqlitePool) -> AppResult<Vec<OrderRef>> {
     )
     .fetch_all(db)
     .await?)
+}
+
+/// Stops offering this media for this order.
+pub async fn reject(db: &SqlitePool, media_id: &str, sub_barcode: &str) -> AppResult<()> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO artwork_rejections (media_id, sub_barcode)
+         SELECT id, ?2 FROM telegram_media WHERE id = ?1",
+    )
+    .bind(media_id)
+    .bind(sub_barcode)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Takes back every "wrong" answer of one order.
+pub async fn restore_rejected(db: &SqlitePool, sub_barcode: &str) -> AppResult<()> {
+    sqlx::query("DELETE FROM artwork_rejections WHERE sub_barcode = ?")
+        .bind(sub_barcode)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 pub async fn unconfirm(db: &SqlitePool, media_id: &str) -> AppResult<()> {

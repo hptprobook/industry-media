@@ -10,7 +10,7 @@ import {
 import type { MediaRef } from "../../types/api";
 import { useUploadQueue } from "../upload/UploadQueue";
 
-const SIZE = 96;
+const SIZE = 160;
 
 /** What the order has been given, what else came in the same Telegram group, and the way to upload. */
 export function OrderMedia({

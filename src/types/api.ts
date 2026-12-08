@@ -515,6 +515,13 @@ export interface ArtworkOrderMatch {
   /** Words read in the artwork. Not empty: photos are matched by text only. */
   words: string[];
   photos: ArtworkPhoto[];
+  /** Media the user marked as wrong for this order. */
+  rejected: number;
+}
+
+export interface ArtworkRejectInput {
+  mediaId: string;
+  subBarcode: string;
 }
 
 export interface ArtworkOrderPage {

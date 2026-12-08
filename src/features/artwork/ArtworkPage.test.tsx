@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   artworkOrders: vi.fn(),
   artworkConfirm: vi.fn(),
   artworkConfirmAll: vi.fn(),
+  artworkReject: vi.fn(),
+  artworkRestoreRejected: vi.fn(),
   libraryVideo: vi.fn(),
   artworkAddOrder: vi.fn(),
   artworkRemoveOrder: vi.fn(),
@@ -120,6 +122,41 @@ describe("ArtworkPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "Bỏ chọn" }));
     await waitFor(() =>
       expect(mocks.artworkConfirm).toHaveBeenLastCalledWith({ mediaId: "m1" }),
+    );
+  });
+
+  it("marks a wrong photo for an order and can take that back", async () => {
+    mocks.artworkReject.mockResolvedValue(null);
+    mocks.artworkRestoreRejected.mockResolvedValue(null);
+    const list = await mocks.artworkOrders();
+    mocks.artworkOrders.mockResolvedValue({
+      ...list,
+      items: [{ ...list.items[0], rejected: 1 }],
+    });
+    render(
+      <AppProviders
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <ArtworkPage />
+      </AppProviders>,
+    );
+    // Only the photo without an answer can be marked wrong.
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Nhầm, không phải đơn này" }),
+    );
+    await waitFor(() =>
+      expect(mocks.artworkReject).toHaveBeenCalledWith({
+        mediaId: "m2",
+        subBarcode: "SB-1",
+      }),
+    );
+    const undo = screen.getByRole("button", { name: "Hoàn tác" });
+    await waitFor(() => expect(undo.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(undo);
+    await waitFor(() =>
+      expect(mocks.artworkRestoreRejected).toHaveBeenCalledWith("SB-1"),
     );
   });
 
@@ -425,15 +462,13 @@ describe("ArtworkPage", () => {
           }),
       )
       .mockResolvedValueOnce(plan("4250000000", "review"));
-    mocks.uploadOrder
-      .mockReset()
-      .mockResolvedValue({
-        uploaded: ["m1"],
-        failed: [],
-        reopened: false,
-        removed: [],
-        approval: null,
-      });
+    mocks.uploadOrder.mockReset().mockResolvedValue({
+      uploaded: ["m1"],
+      failed: [],
+      reopened: false,
+      removed: [],
+      approval: null,
+    });
     const user = userEvent.setup();
     render(
       <AppProviders client={new QueryClient()}>

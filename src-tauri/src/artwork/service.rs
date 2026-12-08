@@ -74,12 +74,12 @@ pub struct Ranked<'a> {
     pub media: &'a MediaVectors,
 }
 
+/// The user's own choice wins over an older "wrong" answer for the same order.
 fn offered(media: &MediaVectors, sub_barcode: &str) -> bool {
-    media
-        .info
-        .confirmed_sub_barcode
-        .as_deref()
-        .is_none_or(|code| code == sub_barcode)
+    match media.info.confirmed_sub_barcode.as_deref() {
+        Some(code) => code == sub_barcode,
+        None => !media.rejected.iter().any(|code| code == sub_barcode),
+    }
 }
 
 /// Best frame against best artwork picture; `None` while either has no vector.

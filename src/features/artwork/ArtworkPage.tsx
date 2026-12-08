@@ -18,7 +18,9 @@ import {
   useArtworkConfirmAll,
   useArtworkOrders,
   useArtworkOverview,
+  useArtworkReject,
   useArtworkRemoveOrder,
+  useLibraryThumbnail,
 } from "../../hooks/queries";
 import type {
   ArtworkConfirmAllInput,
@@ -30,6 +32,7 @@ import { OrderMedia } from "./OrderMedia";
 import { ArtworkSyncPanel } from "./ArtworkSyncPanel";
 
 const PAGE_SIZE = 20;
+const TILE = 280;
 
 export function ArtworkPage() {
   return (
@@ -49,6 +52,7 @@ function OrderList() {
   const confirm = useArtworkConfirm();
   const confirmAll = useArtworkConfirmAll();
   const remove = useArtworkRemoveOrder();
+  const reject = useArtworkReject();
   const overview = useArtworkOverview().data;
   const {
     mediaReady = 0,
@@ -77,6 +81,9 @@ function OrderList() {
       {confirmAll.error && (
         <QueryError error={confirmAll.error} title="Không lưu được lựa chọn" />
       )}
+      {reject.error && (
+        <QueryError error={reject.error} title="Không lưu được lựa chọn" />
+      )}
       {remove.error && (
         <QueryError error={remove.error} title="Không bỏ được đơn" />
       )}
@@ -97,7 +104,8 @@ function OrderList() {
               ? readingText
               : readingImages
           }
-          saving={confirm.isPending || confirmAll.isPending}
+          saving={confirm.isPending || confirmAll.isPending || reject.isPending}
+          onReject={reject.mutate}
           onAnswer={confirm.mutate}
           onAnswerAll={confirmAll.mutate}
           onRemove={remove.mutate}
@@ -124,6 +132,7 @@ function OrderCard({
   onAnswer,
   onAnswerAll,
   onRemove,
+  onReject,
 }: {
   item: ArtworkOrderMatch;
   reading: boolean;
@@ -131,6 +140,7 @@ function OrderCard({
   onAnswer: (input: ArtworkConfirmInput) => void;
   onAnswerAll: (input: ArtworkConfirmAllInput) => void;
   onRemove: (code: string) => void;
+  onReject: ReturnType<typeof useArtworkReject>["mutate"];
 }) {
   const { order, artwork, words } = item;
   const byText = item.photos.some((p) => p.words.length > 0);
@@ -213,12 +223,33 @@ function OrderCard({
                 : "Chưa có ảnh khớp chữ hoặc đủ điểm chi tiết"}
             </Typography.Text>
           )}
+          {item.rejected > 0 && (
+            <Flex gap={8} align="center">
+              <Typography.Text type="secondary">
+                Đã báo nhầm {item.rejected} ảnh
+              </Typography.Text>
+              <Button
+                size="small"
+                type="link"
+                disabled={saving}
+                onClick={() => onReject({ restore: order.subBarcode })}
+              >
+                Hoàn tác
+              </Button>
+            </Flex>
+          )}
           <Flex gap={12} wrap>
             {photos.map((photo) => (
               <PhotoTile
                 key={photo.mediaId}
                 photo={photo}
                 saving={saving}
+                onReject={() =>
+                  onReject({
+                    mediaId: photo.mediaId,
+                    subBarcode: order.subBarcode,
+                  })
+                }
                 onToggle={() =>
                   onAnswer(
                     photo.confirmed
@@ -247,10 +278,12 @@ function PhotoTile({
   photo,
   saving,
   onToggle,
+  onReject,
 }: {
   photo: ArtworkPhoto;
   saving: boolean;
   onToggle: () => void;
+  onReject: () => void;
 }) {
   const {
     mediaId,
@@ -264,21 +297,22 @@ function PhotoTile({
     confirmed,
   } = photo;
   const video = mimeType.startsWith("video/");
+  const original = useLibraryThumbnail(mediaId).data;
   const evidence = words.length > 0 ? `“${words.join(" ")}”` : undefined;
   return (
     <Flex
       vertical
       gap={6}
       className={`media-tile${confirmed ? " media-tile-selected" : ""}`}
-      style={{ width: 160 }}
+      style={{ width: TILE }}
     >
       <MediaPreview
         mediaId={mediaId}
         mimeType={mimeType}
-        picture={picture}
+        picture={original ?? picture}
         label={video ? `video ${rank}` : `Ảnh đã tải ${rank}`}
-        width={160}
-        height={160}
+        width={TILE}
+        height={TILE}
       />
       <Typography.Text
         type="secondary"
@@ -296,6 +330,11 @@ function PhotoTile({
       <Button size="small" disabled={saving} onClick={onToggle}>
         {confirmed ? "Bỏ chọn" : "Đúng ảnh đơn này"}
       </Button>
+      {!confirmed && (
+        <Button size="small" danger disabled={saving} onClick={onReject}>
+          Nhầm, không phải đơn này
+        </Button>
+      )}
     </Flex>
   );
 }

@@ -54,7 +54,8 @@ export function VideoThumb({
             top: "50%",
             left: "50%",
             transform: "translate(-50%, -50%)",
-            fontSize: 48,
+            fontSize: 24,
+            opacity: 0.3,
             color: "#fff",
             filter: "drop-shadow(0 0 6px rgba(0, 0, 0, 0.6))",
           }}
@@ -66,7 +67,7 @@ export function VideoThumb({
         footer={null}
         destroyOnHidden
         title={label}
-        width={720}
+        width={960}
       >
         <Player mediaId={mediaId} mimeType={mimeType} />
       </Modal>
@@ -111,7 +112,7 @@ function Player({ mediaId, mimeType }: { mediaId: string; mimeType: string }) {
       src={url}
       controls
       autoPlay
-      style={{ width: "100%", maxHeight: "70vh", background: "#000" }}
+      style={{ width: "100%", maxHeight: "80vh", background: "#000" }}
       onError={() => setFailed("Máy không phát được định dạng này")}
     />
   );

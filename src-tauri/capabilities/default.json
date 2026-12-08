@@ -52,6 +52,8 @@
     "allow-artwork-orders",
     "allow-artwork-confirm",
     "allow-artwork-confirm-all",
+    "allow-artwork-reject",
+    "allow-artwork-restore-rejected",
     "allow-library-list",
     "allow-library-ids",
     "allow-library-thumbnail",

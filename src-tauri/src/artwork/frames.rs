@@ -93,6 +93,16 @@ pub async fn media_images(path: &Path, mime: &str) -> Result<Vec<DynamicImage>, 
 
 /// `path` must be absolute (an app-owned media file).
 pub async fn video_frames(path: &Path) -> Result<Vec<DynamicImage>, FrameError> {
+    sample(path, VIDEO_FRAMES).await
+}
+
+/// The first of `video_frames` alone.
+pub async fn video_still(path: &Path) -> Result<DynamicImage, FrameError> {
+    let first = sample(path, 1).await?.into_iter().next();
+    first.ok_or(FrameError::Unreadable)
+}
+
+async fn sample(path: &Path, count: u32) -> Result<Vec<DynamicImage>, FrameError> {
     let (Some(ffmpeg), Some(ffprobe)) = (find_tool("ffmpeg"), find_tool("ffprobe")) else {
         return Err(FrameError::FfmpegMissing);
     };
@@ -116,7 +126,7 @@ pub async fn video_frames(path: &Path) -> Result<Vec<DynamicImage>, FrameError> 
 
     let scale = format!("scale=w='min({FRAME_MAX_WIDTH},iw)':h=-2");
     let mut frames = Vec::new();
-    for i in 0..VIDEO_FRAMES {
+    for i in 0..count {
         let at = format!(
             "{:.3}",
             duration * (f64::from(i) + 0.5) / f64::from(VIDEO_FRAMES)

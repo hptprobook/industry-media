@@ -26,6 +26,9 @@ use crate::security::SecretStore;
 const PAGE_SIZE: u32 = 100;
 const MAX_PAGES: u32 = 30;
 const THUMB_SIDE: u32 = 480;
+/// Pictures made only to be looked at: kept large enough to judge an order by eye.
+const MEDIA_SIDE: u32 = 960;
+const FULL_ARTWORK_SIDE: u32 = 2000;
 const JOB_TYPE: &str = "artwork.sync";
 static QUEUE_REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -180,8 +183,25 @@ pub fn thumb_path(cache_dir: &Path, sha: &str) -> PathBuf {
     cache_dir.join(format!("{sha}.jpg"))
 }
 
-fn write_thumb(image: &DynamicImage, path: &Path) -> std::io::Result<()> {
-    let small = image.thumbnail(THUMB_SIDE, THUMB_SIDE).to_rgb8();
+/// The copy of an artwork shown on screen; matching keeps using the small one.
+pub fn full_artwork_path(cache_dir: &Path, sha: &str) -> PathBuf {
+    cache_dir.join(format!("{sha}-full.jpg"))
+}
+
+fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Never enlarges a picture.
+fn write_jpeg(image: &DynamicImage, path: &Path, side: u32) -> std::io::Result<()> {
+    let small = if image.width() > side || image.height() > side {
+        image.thumbnail(side, side).to_rgb8()
+    } else {
+        image.to_rgb8()
+    };
     let mut bytes = Vec::new();
     small
         .write_to(
@@ -220,6 +240,19 @@ pub(super) async fn index_pictures(
     let total = wanted.len().max(1);
     for (done, item) in wanted.into_iter().enumerate() {
         progress.set(u8::try_from(done * 100 / total).unwrap_or(100));
+        // Artwork cached before the full copy existed gets one; a failure keeps the small one.
+        if let Some(sha) = item.embedded_sha.as_deref().or(item.cached_sha.as_deref()) {
+            let full = full_artwork_path(cache_dir, sha);
+            if thumb_path(cache_dir, sha).is_file() && !full.is_file() {
+                if let Ok(bytes) = fetcher.fetch(&item.url).await {
+                    if digest(&bytes) == sha {
+                        if let Some(image) = frames::decode(&bytes) {
+                            let _ = write_jpeg(&image, &full, FULL_ARTWORK_SIDE);
+                        }
+                    }
+                }
+            }
+        }
         // Embedded and read already, thumbnail still cached: nothing to download.
         if (item.text_read || !reader.available())
             && item
@@ -260,17 +293,23 @@ pub(super) async fn index_pictures(
                 continue;
             }
         };
-        let sha: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sha = digest(&bytes);
         let Some(image) = frames::decode(&bytes) else {
             store::save_error(db, &item.url, "unsupported", "ARTWORK_NOT_IMAGE")
                 .await
                 .map_err(local)?;
             continue;
         };
-        if write_thumb(&image, &thumb_path(cache_dir, &sha)).is_err() {
+        if write_jpeg(&image, &thumb_path(cache_dir, &sha), THUMB_SIDE)
+            .and_then(|()| {
+                write_jpeg(
+                    &image,
+                    &full_artwork_path(cache_dir, &sha),
+                    FULL_ARTWORK_SIDE,
+                )
+            })
+            .is_err()
+        {
             return Err(Outcome::Retry("ARTWORK_CACHE_IO".into()));
         }
         // The full download is read, not the thumbnail: small lettering matters.
@@ -309,7 +348,7 @@ pub fn media_thumb_path(cache_dir: &Path, media_id: &str) -> PathBuf {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .collect();
-    cache_dir.join(format!("media-{name}.jpg"))
+    cache_dir.join(format!("media-{name}-hd.jpg"))
 }
 
 /// Deletion can happen while a frame/OCR/model worker is running. Do not leave its late preview.
@@ -345,8 +384,18 @@ pub async fn ensure_media_thumb(
         local_file_path: local_file_path.into(),
         mime_type: mime.into(),
     };
-    let images = pictures_of(media_dir, &item).await.ok()?;
-    write_thumb(images.first()?, &path).ok()?;
+    let image = if mime.starts_with("video/") {
+        // One frame is enough to show; reading all of them keeps the other previews waiting.
+        let file = crate::storage::safe_join(media_dir, &item.local_file_path).ok()?;
+        frames::video_still(&file).await.ok()?
+    } else {
+        pictures_of(media_dir, &item)
+            .await
+            .ok()?
+            .into_iter()
+            .next()?
+    };
+    write_jpeg(&image, &path, MEDIA_SIDE).ok()?;
     Some(path)
 }
 
@@ -368,7 +417,7 @@ fn write_media_thumb(
     media_id: &str,
 ) -> Result<(), Outcome> {
     match images.first() {
-        Some(first) => write_thumb(first, &media_thumb_path(cache_dir, media_id))
+        Some(first) => write_jpeg(first, &media_thumb_path(cache_dir, media_id), MEDIA_SIDE)
             .map_err(|_| Outcome::Retry("ARTWORK_CACHE_IO".into())),
         None => Ok(()),
     }
