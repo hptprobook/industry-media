@@ -47,12 +47,16 @@ pub fn find_tool(name: &str) -> Option<PathBuf> {
 }
 
 async fn run(tool: &Path, args: &[&std::ffi::OsStr]) -> Option<Vec<u8>> {
-    let output = Command::new(tool)
+    let mut command = Command::new(tool);
+    command
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .output();
+        .kill_on_drop(true);
+    // CREATE_NO_WINDOW: otherwise every FFmpeg call flashes a console window.
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    let output = command.output();
     let output = tokio::time::timeout(FFMPEG_TIMEOUT, output)
         .await
         .ok()?
