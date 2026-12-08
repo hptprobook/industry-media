@@ -13,7 +13,7 @@ export type PageKey =
   | "logs";
 export const PAGE_LABELS: Record<PageKey, string> = {
   dashboard: "Tổng quan",
-  artwork: "So artwork",
+  artwork: "Media",
   upload: "Upload",
   library: "Ảnh & video",
   albums: "Album",

@@ -124,9 +124,8 @@ pub fn rank_media<'a>(
     number(scored.into_iter().map(|(s, m)| (Some(s), Vec::new(), m)))
 }
 
-/// The media whose text shows the words of one of the order's artwork pictures, most words first,
-/// then by appearance. When no media shows them, falls back to `rank_media`: stylised lettering is
-/// often misread, and hiding the right photo for that is worse than offering look-alikes to check.
+/// Text matches first, followed by appearance candidates for independent geometric verification.
+/// One readable photo must not hide other photos or video frames with unreadable lettering.
 /// `artwork_words` holds one list per picture; `texts` is parallel to `media`.
 pub fn rank_by_text<'a>(
     artwork_words: &[Vec<String>],
@@ -144,18 +143,14 @@ pub fn rank_by_text<'a>(
                 .iter()
                 .filter_map(|words| text.find(words))
                 .max_by(|a, b| a.1.total_cmp(&b.1));
-            let (words, share) = match best {
-                Some(best) => best,
-                // The user's own answer stays visible even when the text says nothing.
-                None if m.info.confirmed_sub_barcode.is_some() => (Vec::new(), 0.0),
-                None => return None,
-            };
-            Some((share, closest(artwork, m), words, m))
+            let (words, share) = best.unwrap_or_default();
+            let appearance = closest(artwork, m).filter(|s| s.is_finite());
+            if words.is_empty() && appearance.is_none() && m.info.confirmed_sub_barcode.is_none() {
+                return None;
+            }
+            Some((share, appearance, words, m))
         })
         .collect();
-    if found.iter().all(|(_, _, words, _)| words.is_empty()) {
-        return rank_media(artwork, media, sub_barcode);
-    }
     found.sort_by(|a, b| {
         let appearance = |s: Option<f32>| s.unwrap_or(f32::MIN);
         b.0.total_cmp(&a.0)

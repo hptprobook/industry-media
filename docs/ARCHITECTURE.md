@@ -144,7 +144,7 @@ Cần trước khi implement `IndustryClient`:
 - `service.rs`: summary64 (mean-pool local descriptors, L2 normalize) chỉ lấy shortlist20, không làm
   confidence. `detail_cache.rs`: so mutual nearest neighbours + RANSAC trên ba cặp view có summary gần nhất;
   bằng chứng phải có >=12 inliers, tỷ lệ >=35%, độ phủ >=8% cả hai ảnh.
-- `matching.rs`: OCR ưu tiên; nếu không khớp chữ thì chỉ hiển thị geometry hợp lệ và media đã confirmed.
+- `matching.rs`: xét từng media độc lập; gộp OCR khớp chữ, XFeat geometry hợp lệ và media đã confirmed. OCR hiện trước; media chưa khớp chữ vẫn được so XFeat trong shortlist riêng, kể cả khi cùng đơn đã có media khớp chữ.
   Không dùng cutoff cosine0.6. `similarity` giữ ở DTO cho tương thích, trả null cho kết quả XFeat.
 - Bảng summary `artwork_embeddings`/`media_embeddings` vẫn giữ tên schema cũ, model_version là XFeat-only.
   Migration11 thêm `artwork_pair_scores`; media bị xoá sẽ mất evidence và không được ghi lại bởi late worker.

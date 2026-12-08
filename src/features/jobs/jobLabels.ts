@@ -7,7 +7,7 @@ export const CATEGORY_LABELS: Record<JobCategory, string> = {
   telegram_sync: "Đồng bộ Telegram",
   download: "Tải media",
   recognition: "Nhận diện",
-  artwork_index: "So artwork",
+  artwork_index: "Media",
   image_processing: "Xử lý ảnh",
   video_processing: "Xử lý video",
   upload: "Upload",

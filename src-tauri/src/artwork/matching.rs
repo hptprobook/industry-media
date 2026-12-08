@@ -86,7 +86,7 @@ mod tests {
     fn media_marked_wrong_leaves_that_order_only_unless_chosen_again() {
         let mut m = fixture(vec!["MASON".into()]);
         m.media[0].rejected = vec!["another-order".into()];
-        assert_eq!(m.ranked(&m.orders[0]).len(), 1);
+        assert_eq!(m.ranked(&m.orders[0]).len(), 2);
         m.media[0].rejected = vec!["order".into()];
         // Nothing else carries the words, so the look-alike check takes over.
         let ids: Vec<_> = m
@@ -104,6 +104,58 @@ mod tests {
         let mut m = fixture(Vec::new());
         m.detail = detail_cache::Scores::default();
         assert!(m.ranked(&m.orders[0]).is_empty());
+    }
+
+    #[test]
+    fn one_text_match_keeps_verified_photo_and_video_matches() {
+        let mut m = fixture(vec!["MASON".into()]);
+        let mut video_info = m.media[1].info.clone();
+        video_info.id = "video".into();
+        video_info.media_type = "video".into();
+        video_info.mime_type = "video/mp4".into();
+        m.media.push(MediaVectors {
+            info: video_info,
+            frames: m.media[1].frames.clone(),
+            text: String::new(),
+            rejected: Vec::new(),
+        });
+        m.texts.push(Haystack::new(""));
+        m.detail.pairs.insert(
+            detail_cache::key("sha", "video"),
+            Evidence {
+                matches: 24,
+                inliers: 22,
+                coverage: 0.5,
+            },
+        );
+        let mut unverified_info = m.media[1].info.clone();
+        unverified_info.id = "unverified".into();
+        m.media.push(MediaVectors {
+            info: unverified_info,
+            frames: m.media[1].frames.clone(),
+            text: String::new(),
+            rejected: Vec::new(),
+        });
+        m.texts.push(Haystack::new(""));
+        let ranked = m.ranked(&m.orders[0]);
+        assert_eq!(
+            ranked
+                .iter()
+                .map(|r| r.media.info.id.as_str())
+                .collect::<Vec<_>>(),
+            ["look-alike", "video", "detail"]
+        );
+        assert_eq!(ranked.iter().map(|r| r.rank).collect::<Vec<_>>(), [1, 2, 3]);
+        assert!(ranked
+            .iter()
+            .all(|r| r.media.info.confirmed_sub_barcode.is_none()));
+
+        // Existing ownership and per-order rejection rules still apply to geometry matches.
+        m.media[1].rejected.push("order".into());
+        m.media[2].info.confirmed_sub_barcode = Some("another-order".into());
+        assert_eq!(m.ranked(&m.orders[0]).len(), 1);
+        m.media[3].info.confirmed_sub_barcode = Some("order".into());
+        assert_eq!(m.ranked(&m.orders[0]).len(), 2);
     }
 }
 
@@ -194,7 +246,6 @@ impl Matching {
     /// Only OCR, geometrically verified XFeat matches and the user's confirmations are shown.
     pub fn ranked(&self, order: &OrderArtwork) -> Vec<Ranked<'_>> {
         let mut ranked = self.candidates(order);
-        let text = ranked.iter().any(|r| !r.words.is_empty());
         for item in &mut ranked {
             let evidence = order
                 .hashes()
@@ -209,12 +260,22 @@ impl Matching {
             item.detail_matches = evidence;
             item.similarity = None;
         }
-        if !text {
-            ranked.retain(|r| {
-                r.detail_matches.is_some() || r.media.info.confirmed_sub_barcode.is_some()
-            });
-            ranked.sort_by_key(|r| std::cmp::Reverse(r.detail_matches.unwrap_or(0)));
-        }
+        ranked.retain(|r| {
+            !r.words.is_empty()
+                || r.detail_matches.is_some()
+                || r.media.info.confirmed_sub_barcode.is_some()
+        });
+        // Stable sorting preserves the OCR share order; geometry-only matches follow by inliers.
+        ranked.sort_by_key(|r| {
+            (
+                r.words.is_empty(),
+                std::cmp::Reverse(if r.words.is_empty() {
+                    r.detail_matches.unwrap_or(0)
+                } else {
+                    0
+                }),
+            )
+        });
         for (index, item) in ranked.iter_mut().enumerate() {
             item.rank = (index + 1) as u32;
         }

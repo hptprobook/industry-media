@@ -125,6 +125,37 @@ describe("ArtworkPage", () => {
     );
   });
 
+  it("shows text, photo and video matches together and lets the user confirm a geometry match", async () => {
+    const list = await mocks.artworkOrders();
+    mocks.artworkOrders.mockResolvedValue({
+      ...list,
+      items: [{
+        ...list.items[0],
+        words: ["MASON"],
+        photos: [
+          { ...photo("text", 1, false), words: ["MASON"], similarity: null },
+          { ...photo("detail", 2, false), detailMatches: 18, similarity: null },
+          { ...photo("video", 3, false), detailMatches: 15, similarity: null,
+            mediaType: "video", mimeType: "video/mp4" },
+        ],
+      }],
+    });
+    render(
+      <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ArtworkPage />
+      </AppProviders>,
+    );
+    expect(await screen.findByText("Ảnh/video gợi ý")).toBeTruthy();
+    const choices = screen.getAllByRole("button", { name: "Đúng ảnh đơn này" });
+    expect(choices).toHaveLength(3);
+    expect(screen.getByText("18 điểm khớp")).toBeTruthy();
+    expect(screen.getByText("15 điểm khớp")).toBeTruthy();
+    await userEvent.click(choices[1] as HTMLElement);
+    await waitFor(() => expect(mocks.artworkConfirm).toHaveBeenCalledWith({
+      mediaId: "detail", subBarcode: "SB-1", rank: 2,
+    }));
+  });
+
   it("marks a wrong photo for an order and can take that back", async () => {
     mocks.artworkReject.mockResolvedValue(null);
     mocks.artworkRestoreRejected.mockResolvedValue(null);

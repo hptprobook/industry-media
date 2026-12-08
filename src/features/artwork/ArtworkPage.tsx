@@ -38,7 +38,7 @@ export function ArtworkPage() {
   return (
     <Flex vertical gap={16}>
       <Typography.Title level={3} style={{ margin: 0 }}>
-        So artwork
+        Media
       </Typography.Title>
       <ArtworkSyncPanel />
       <OrderList />
@@ -99,11 +99,7 @@ function OrderList() {
         <OrderCard
           key={item.order.subBarcode}
           item={item}
-          reading={
-            item.photos.some((p) => p.words.length > 0)
-              ? readingText
-              : readingImages
-          }
+          reading={readingText || readingImages}
           saving={confirm.isPending || confirmAll.isPending || reject.isPending}
           onReject={reject.mutate}
           onAnswer={confirm.mutate}
@@ -198,7 +194,7 @@ function OrderCard({
         <Flex vertical gap={8} className="artwork-candidates">
           <Flex gap={12} align="center">
             <Typography.Text strong>
-              {byText ? "Ảnh có chữ trên artwork" : "Ảnh khớp chi tiết"}
+              Ảnh/video gợi ý
             </Typography.Text>
             {unanswered.length > 0 && (
               <Button
