@@ -39,7 +39,7 @@ và thời gian quét. Chưa đối chiếu đơn hàng Industry, chưa quét vi
 
 ## So artwork (Phase 13)
 
-1. Model XFeat được đóng kèm trong app; không cần tải model hoặc cài Python. Video cần FFmpeg.
+1. Model XFeat được đóng kèm trong app; không cần tải model hoặc cài Python. Video cần FFmpeg (bộ cài Windows đã kèm sẵn; macOS/Linux phải tự cài).
 2. Trang **Cài đặt**: nhập địa chỉ server Industry và đăng nhập.
 3. Trang **So artwork**: bấm *Lấy đơn và so ảnh*. App đọc chữ và trích đặc trưng XFeat trên ảnh,
    bản tách nền và các frame video. Ảnh gốc luôn được giữ để so; macOS ưu tiên Vision khi tách nền,
@@ -171,4 +171,4 @@ Trong data dir: `config.json`, `db/app.sqlite`, `sessions/` (0700), `media/origi
 
 ## Bản cài Windows
 
-GitHub Actions (`.github/workflows/windows.yml`) build file cài NSIS khi push lên `main` (trừ khi chỉ đổi tài liệu), hoặc bấm *Run workflow*. Tải file `.exe` ở [Releases](https://github.com/hptprobook/industry-media/releases/latest) (không cần đăng nhập), hoặc ở trang lần chạy, mục *Artifacts* → `industry-media-windows`. File chưa ký số. Bản Windows tích hợp ocrs để đọc chữ Latin/English bằng model đóng gói sẵn, không cần Python hoặc tải model lần đầu. macOS vẫn dùng Vision. Chưa kiểm chứng OCR trên máy Windows thật; xử lý video cần FFmpeg trong `PATH`.
+GitHub Actions (`.github/workflows/windows.yml`) build file cài NSIS khi push lên `main` (trừ khi chỉ đổi tài liệu), hoặc bấm *Run workflow*. Tải file `.exe` ở [Releases](https://github.com/hptprobook/industry-media/releases/latest) (không cần đăng nhập), hoặc ở trang lần chạy, mục *Artifacts* → `industry-media-windows`. File chưa ký số. Bản Windows tích hợp ocrs để đọc chữ Latin/English bằng model đóng gói sẵn, không cần Python hoặc tải model lần đầu. macOS vẫn dùng Vision. Chưa kiểm chứng OCR trên máy Windows thật; bộ cài kèm sẵn FFmpeg bản LGPL (`ffmpeg/NOTICE.md` trong thư mục cài), không cần cài thêm hay chỉnh `PATH`.

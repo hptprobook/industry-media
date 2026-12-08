@@ -32,14 +32,22 @@ pub fn decode(bytes: &[u8]) -> Option<DynamicImage> {
     Some(image)
 }
 
-/// A desktop app does not inherit the shell's `PATH`, so the usual install places are checked.
-/// Bundling FFmpeg is a packaging task (Phase 16).
+/// The Windows installer ships FFmpeg in `ffmpeg/` next to the app, which wins over anything on the
+/// machine. Elsewhere, a desktop app does not inherit the shell's `PATH`, so the usual install
+/// places are checked too.
 pub fn find_tool(name: &str) -> Option<PathBuf> {
-    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let bundled = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("ffmpeg")));
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
     dirs.extend(["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"].map(PathBuf::from));
+    find_in(name, bundled.into_iter().chain(dirs))
+}
+
+fn find_in(name: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     dirs.into_iter()
         .filter(|d| d.is_absolute())
         .map(|d| d.join(&file))
@@ -167,5 +175,23 @@ async fn sample(path: &Path, count: u32) -> Result<Vec<DynamicImage>, FrameError
         Err(FrameError::Unreadable)
     } else {
         Ok(frames)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_in;
+
+    #[test]
+    fn takes_the_first_folder_that_has_the_tool() {
+        let bundled = tempfile::tempdir().unwrap();
+        let system = tempfile::tempdir().unwrap();
+        let file = format!("ffmpeg{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(system.path().join(&file), b"").unwrap();
+        let dirs = || [bundled.path().to_owned(), system.path().to_owned()];
+
+        assert_eq!(find_in("ffmpeg", dirs()), Some(system.path().join(&file)));
+        std::fs::write(bundled.path().join(&file), b"").unwrap();
+        assert_eq!(find_in("ffmpeg", dirs()), Some(bundled.path().join(&file)));
     }
 }

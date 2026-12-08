@@ -39,15 +39,15 @@
     }
   },
   "bundle": {
-    "resources": [
-      "resources/xfeat/LICENSE",
-      "resources/xfeat/NOTICE.md",
-      "resources/ocrs/LICENSE-APACHE.txt",
-      "resources/ocrs/LICENSE-MIT.txt",
-      "resources/ocrs/MODEL-LICENSE.txt",
-      "resources/ocrs/NOTICE.md",
-      "resources/ocrs/SHA256SUMS"
-    ],
+    "resources": {
+      "resources/xfeat/LICENSE": "resources/xfeat/LICENSE",
+      "resources/xfeat/NOTICE.md": "resources/xfeat/NOTICE.md",
+      "resources/ocrs/LICENSE-APACHE.txt": "resources/ocrs/LICENSE-APACHE.txt",
+      "resources/ocrs/LICENSE-MIT.txt": "resources/ocrs/LICENSE-MIT.txt",
+      "resources/ocrs/MODEL-LICENSE.txt": "resources/ocrs/MODEL-LICENSE.txt",
+      "resources/ocrs/NOTICE.md": "resources/ocrs/NOTICE.md",
+      "resources/ocrs/SHA256SUMS": "resources/ocrs/SHA256SUMS"
+    },
     "active": true,
     "targets": "all",
     "icon": [

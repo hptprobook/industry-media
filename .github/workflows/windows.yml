@@ -19,6 +19,12 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 60
+    env:
+      # LGPL build shipped inside the installer. Change these together with
+      # src-tauri/resources/ffmpeg/NOTICE.md.
+      FFMPEG_TAG: autobuild-2026-10-31-12-59
+      FFMPEG_NAME: ffmpeg-n8.1.3-27-g8dca1586f4-win64-lgpl-shared-8.1
+      FFMPEG_SHA256: 5cef7bc48e513f3cee7c881e8b2999d835541edb1846c3e89443a67f8f8556ab
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -33,7 +39,34 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Verify bundled Windows OCR
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked artwork::ocr::portable --lib
-      - run: pnpm tauri build --bundles nsis
+      - name: Fetch FFmpeg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = "$env:RUNNER_TEMP\ffmpeg.zip"
+          $url = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$env:FFMPEG_TAG/$env:FFMPEG_NAME.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:FFMPEG_SHA256) { throw "FFmpeg checksum mismatch" }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          $from = "$env:RUNNER_TEMP\$env:FFMPEG_NAME"
+          New-Item -ItemType Directory src-tauri\ffmpeg-dist | Out-Null
+          Copy-Item "$from\bin\ffmpeg.exe", "$from\bin\ffprobe.exe", "$from\bin\*.dll", "$from\LICENSE.txt" src-tauri\ffmpeg-dist
+      - name: Read video frames with the bundled FFmpeg
+        shell: pwsh
+        run: |
+          $env:PATH = "$PWD\src-tauri\ffmpeg-dist;$env:PATH"
+          cargo test --manifest-path src-tauri/Cargo.toml --locked reads_frames_from_a_video --lib -- --ignored
+      - run: pnpm tauri build --bundles nsis --config src-tauri/tauri.ffmpeg.conf.json
+      - name: Install silently and run the installed FFmpeg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-Item src-tauri\target\release\bundle\nsis\*.exe
+          Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
+          foreach ($tool in 'ffmpeg', 'ffprobe') {
+            & "$env:LOCALAPPDATA\Industry Media\ffmpeg\$tool.exe" -version
+            if ($LASTEXITCODE -ne 0) { throw "installed $tool does not run" }
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: industry-media-windows
