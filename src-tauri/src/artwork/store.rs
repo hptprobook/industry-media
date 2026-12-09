@@ -553,6 +553,14 @@ pub async fn confirm(
     rank: u32,
     similarity: Option<f64>,
 ) -> AppResult<()> {
+    let mut tx = db.begin().await?;
+    super::selection::lock(&mut tx).await?;
+    let eligible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM telegram_media m WHERE m.id=? AND m.download_status='completed' AND NOT EXISTS(SELECT 1 FROM supplement_media s WHERE s.media_id=m.id))")
+        .bind(media_id).fetch_one(&mut *tx).await?;
+    if !eligible {
+        return Ok(());
+    }
+    super::selection::reserve_manual(&mut tx, sub_barcode, &[media_id.to_owned()]).await?;
     sqlx::query(
         "INSERT OR REPLACE INTO artwork_confirmations
            (media_id, sub_barcode, rank, similarity, model_version, pw_order_id)
@@ -565,8 +573,9 @@ pub async fn confirm(
     .bind(rank)
     .bind(similarity)
     .bind(MODEL_VERSION)
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -578,6 +587,25 @@ pub async fn confirm_all(
     picks: &[(&str, u32, Option<f64>)],
 ) -> AppResult<()> {
     let mut tx = db.begin().await?;
+    super::selection::lock(&mut tx).await?;
+    let mut ids = Vec::new();
+    for &(media_id, _, _) in picks {
+        let eligible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM telegram_media m WHERE m.id=? AND m.download_status='completed' AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id))")
+            .bind(media_id).fetch_one(&mut *tx).await?;
+        if !eligible {
+            continue;
+        }
+        let held: Option<String> =
+            sqlx::query_scalar("SELECT sub_barcode FROM artwork_confirmations WHERE media_id=?")
+                .bind(media_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten();
+        if held.as_deref().is_none_or(|code| code == sub_barcode) {
+            ids.push(media_id.to_owned());
+        }
+    }
+    super::selection::reserve_manual(&mut tx, sub_barcode, &ids).await?;
     for &(media_id, rank, similarity) in picks {
         sqlx::query(
             "INSERT INTO artwork_confirmations
@@ -585,7 +613,7 @@ pub async fn confirm_all(
              SELECT id, ?2, ?3, ?4, ?5,
                      (SELECT pw_order_id FROM artwork_orders WHERE sub_barcode = ?2)
              FROM telegram_media WHERE id = ?1 AND download_status = 'completed' AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=telegram_media.id)
-             ON CONFLICT (media_id) DO NOTHING",
+             ON CONFLICT (media_id) DO UPDATE SET assignment_source='manual' WHERE artwork_confirmations.sub_barcode=excluded.sub_barcode",
         )
         .bind(media_id)
         .bind(sub_barcode)

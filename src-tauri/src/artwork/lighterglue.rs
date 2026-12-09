@@ -1,4 +1,5 @@
-//! XFeat's learned six-layer matcher, embedded ONNX/CPU. All candidates use this same matcher.
+//! XFeat's learned six-layer matcher, embedded ONNX/CPU. Raw matches are proposals;
+//! local_features also requires independent descriptor geometry and correspondence consensus.
 //! An inference error must reach the scan barrier; it is never converted to a negative match.
 use super::local_features::Features;
 use rten::{Model, ValueView};

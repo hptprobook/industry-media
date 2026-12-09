@@ -158,6 +158,14 @@ impl MediaKinds {
 /// Count only server files that remain and valid files actually selected, not unrelated local
 /// assignments or old QC captures that are about to be deleted. Unknown remote MIME proves neither.
 fn media_requirement(order: &OrderPlan, chosen: Option<&[String]>) -> Option<String> {
+    let mut slots = crate::artwork::selection::Slots::default();
+    for file in &order.files {
+        if chosen.is_none_or(|ids| ids.contains(&file.media_id)) && !slots.add(&file.mime_type) {
+            return Some(
+                "Bộ artwork mỗi đơn tối đa 4 ảnh và 1 video; bỏ chọn media vượt giới hạn".into(),
+            );
+        }
+    }
     let mut kinds = MediaKinds::default();
     for media in &order.retained {
         if let Some(mime) = &media.mime_type {
@@ -671,6 +679,9 @@ async fn upload_selected(
     chosen: &[String],
     allow_review: bool,
 ) -> IndustryResult<Outcome> {
+    // A legacy overfilled assignment must not prevent sending an explicitly reduced valid set.
+    let mut order = order;
+    order.files.retain(|file| chosen.contains(&file.media_id));
     let mut run = check_remote(client, token, vec![order]).await?;
     let mut outcome = Outcome::default();
     let Some(order) = run.orders.pop() else {

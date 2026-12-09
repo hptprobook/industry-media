@@ -4,6 +4,7 @@
 
 use image::{DynamicImage, Rgb, RgbImage};
 
+mod hanging;
 mod portable;
 mod sheet;
 
@@ -101,8 +102,32 @@ fn sheet_design(image: &DynamicImage) -> Option<(DynamicImage, bool)> {
     product_only(&picture, &mask).map(|view| (view, decorated))
 }
 
+/// Preserve input coordinates for geometric localization while excluding common hardware.
+/// A detected bracket without a reliably separated face is not geometric evidence.
+pub(crate) fn matching_subject(
+    image: &DynamicImage,
+) -> Result<Option<(DynamicImage, [u32; 4])>, ()> {
+    match hanging::focus(&on_white(image)) {
+        hanging::Focus::Absent => Ok(None),
+        hanging::Focus::Uncertain => Err(()),
+        hanging::Focus::Face { image, bounds } => {
+            Ok(Some((DynamicImage::ImageRgb8(image), bounds)))
+        }
+    }
+}
+fn suspended_face(image: &DynamicImage) -> Result<Option<DynamicImage>, ()> {
+    matching_subject(image).map(|found| {
+        found.map(|(image, [x0, y0, x1, y1])| image.crop_imm(x0, y0, x1 - x0, y1 - y0))
+    })
+}
+
 /// Keep the original, its cutout, and at most four separate panels from a design sheet.
 pub fn artwork_views(image: DynamicImage) -> Vec<DynamicImage> {
+    match suspended_face(&image) {
+        Ok(Some(face)) => return vec![face],
+        Err(()) => return vec![image], // extractor withholds uncertain hardware-only evidence
+        Ok(None) => {}
+    }
     let mut extra = Vec::new();
     let mut panels = sheet::views(&image);
     if let Some((view, decorated)) = sheet_design(&image) {
@@ -201,6 +226,12 @@ fn main_parts(picture: &RgbImage, ink: &[bool], prefer_colour: bool) -> (Vec<boo
 /// macOS 14+ prefers Vision; other platforms (or a failed Vision request) use the portable
 /// border-connected background remover. The original picture is always embedded too.
 pub fn photo_view(image: &DynamicImage) -> Option<DynamicImage> {
+    match suspended_face(image) {
+        Ok(Some(face)) => return Some(face),
+        Err(()) => return None,
+        Ok(None) => {}
+    }
+
     #[cfg(target_os = "macos")]
     {
         let picture = on_white(image);
@@ -324,5 +355,18 @@ mod vision {
             CVPixelBufferUnlockBaseAddress(buffer, READ_ONLY);
             mask
         }
+    }
+}
+
+/// Separate OCR identities for multi-design sheets, preserving each panel's lettering.
+pub(super) fn text_panels(image: &DynamicImage) -> Vec<DynamicImage> {
+    if let Ok(Some(face)) = suspended_face(image) {
+        return vec![face];
+    }
+    let panels = sheet::views(image);
+    if panels.len() >= 2 {
+        panels
+    } else {
+        vec![image.clone()]
     }
 }

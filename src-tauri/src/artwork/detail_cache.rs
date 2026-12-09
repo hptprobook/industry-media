@@ -237,7 +237,16 @@ async fn index_some(
     tokio::fs::create_dir_all(root(cache))
         .await
         .map_err(|e| e.to_string())?;
-    let matching = Matching::load(db).await.map_err(|e| e.code().to_string())?;
+    let mut matching = Matching::load(db).await.map_err(|e| e.code().to_string())?;
+    if exhaustive {
+        let reconsider:Vec<String>=sqlx::query_scalar("SELECT a.media_id FROM artwork_confirmations a WHERE a.assignment_source='automatic' AND a.approved_at IS NULL AND NOT EXISTS(SELECT 1 FROM uploaded_media u WHERE u.media_id=a.media_id)")
+            .fetch_all(db).await.map_err(|e|e.to_string())?;
+        for media in &mut matching.media {
+            if reconsider.contains(&media.info.id) {
+                media.info.confirmed_sub_barcode = None;
+            }
+        }
+    }
     let files: HashMap<String, (String, String)> = sqlx::query_as::<_, (String, String, String)>(
         "SELECT m.id, m.local_file_path, m.mime_type FROM telegram_media m
          JOIN telegram_chats c ON c.account_id=m.account_id AND c.chat_id=m.chat_id
@@ -428,6 +437,40 @@ pub async fn cache_images(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires FALSE_MATCH_TASK; read-only cached views and real videos"]
+    async fn unrelated_videos_remain_rejected_after_closer_look() {
+        let root = PathBuf::from(std::env::var("FALSE_MATCH_TASK").unwrap());
+        let cases: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("cases.json")).unwrap()).unwrap();
+        let model = Arc::new(Extractor::new().unwrap());
+        for case in cases.as_array().unwrap() {
+            let a: Vec<Features> = serde_json::from_value(case["a"].clone()).unwrap();
+            let b: Vec<Features> = serde_json::from_value(case["b"].clone()).unwrap();
+            for artwork in &a {
+                for frame in &b {
+                    assert!(!local_features::compare(artwork, frame).unwrap().verified());
+                }
+            }
+            assert!(!local_features::compare_views(&a, &b).unwrap().verified());
+            let closer = closer_look(
+                model.clone(),
+                Arc::new(a),
+                Arc::new(b),
+                Path::new(case["artwork_path"].as_str().unwrap()),
+                Path::new(case["media_path"].as_str().unwrap()),
+                "video/mp4",
+            )
+            .await
+            .unwrap();
+            println!("false match {} closer: {closer:?}", case["media"]);
+            assert!(
+                closer.is_none(),
+                "cropping must not revive the unrelated product"
+            );
+        }
+    }
 
     /// Read-only diagnostic on explicitly supplied files; never accesses the app database/server.
     #[tokio::test]
@@ -680,7 +723,9 @@ mod tests {
         assert_eq!(scores.pairs.len(), 2);
         assert!(scores.pairs.values().all(|e| e.verified()));
         let matching = Matching::load(&db).await.unwrap();
-        assert_eq!(matching.ranked(&matching.orders[0]).len(), SHORTLIST + 3);
+        // Both unreadable personalized media were geometrically checked, but cannot be offered
+        // without independently verifying their lettering.
+        assert_eq!(matching.ranked(&matching.orders[0]).len(), SHORTLIST + 1);
         // Automatic mode must also verify every OCR hit, with no shortlist/page limit.
         index_all(&db, dir.path(), dir.path()).await.unwrap();
         let exhaustive = load(&db).await.unwrap();

@@ -59,7 +59,7 @@ fn paint_code(token: &str) -> bool {
 }
 
 /// The text without the numbers that give a size: `120 cm`, `118"`.
-fn without_sizes(text: &str) -> String {
+pub(super) fn without_sizes(text: &str) -> String {
     let mut kept = String::new();
     for line in text.lines() {
         let tokens: Vec<&str> = line.split_whitespace().collect();

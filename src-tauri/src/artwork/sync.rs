@@ -237,6 +237,53 @@ async fn with_artwork_views(image: DynamicImage) -> Result<Vec<DynamicImage>, Ou
         .map_err(|_| Outcome::Retry("ARTWORK_CUTOUT_FAILED".into()))
 }
 
+async fn index_text_variants(
+    db: &SqlitePool,
+    cache: &Path,
+    reader: &dyn TextReader,
+) -> Result<(), Outcome> {
+    if !reader.available() {
+        return Ok(());
+    }
+    let rows:Vec<(String,String)>=sqlx::query_as("SELECT DISTINCT f.sha256,t.text FROM artwork_files f JOIN artwork_texts t ON t.sha256=f.sha256 LEFT JOIN artwork_text_variants v ON v.sha256=f.sha256 WHERE f.state='ready' AND v.sha256 IS NULL")
+        .fetch_all(db).await.map_err(|e|Outcome::Retry(e.to_string()))?;
+    for (sha, text) in rows {
+        let variants = if super::personalization::meaningful(&super::personalization::tokens(&text))
+        {
+            let full = full_artwork_path(cache, &sha);
+            let file = if full.is_file() {
+                full
+            } else {
+                thumb_path(cache, &sha)
+            };
+            let bytes = tokio::fs::read(file)
+                .await
+                .map_err(|_| Outcome::Retry("ARTWORK_CACHE_IO".into()))?;
+            let image =
+                frames::decode(&bytes).ok_or_else(|| Outcome::Retry("ARTWORK_NOT_IMAGE".into()))?;
+            let panels = tokio::task::spawn_blocking(move || cutout::text_panels(&image))
+                .await
+                .map_err(|e| Outcome::Retry(e.to_string()))?;
+            let mut texts = Vec::new();
+            for panel in panels {
+                texts.push(
+                    reader
+                        .read_artwork(vec![panel])
+                        .await
+                        .map_err(|e| Outcome::Retry(e.code().into()))?,
+                );
+            }
+            texts
+        } else {
+            Vec::new()
+        };
+        let json = serde_json::to_string(&variants).map_err(|e| Outcome::Retry(e.to_string()))?;
+        sqlx::query("INSERT INTO artwork_text_variants(sha256,variants) VALUES(?,?) ON CONFLICT(sha256) DO UPDATE SET variants=excluded.variants")
+            .bind(sha).bind(json).execute(db).await.map_err(|e|Outcome::Retry(e.to_string()))?;
+    }
+    Ok(())
+}
+
 /// Downloads, reads and embeds what is missing. A bad picture is recorded and does not stop the rest.
 pub(super) async fn index_pictures(
     db: &SqlitePool,
@@ -355,6 +402,7 @@ pub(super) async fn index_pictures(
             }
         }
     }
+    index_text_variants(db, cache_dir, reader).await?;
     progress.set(100);
     Ok(())
 }

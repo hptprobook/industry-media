@@ -1,12 +1,12 @@
-//! XFeat local descriptors on a portable Rust ONNX runtime. Geometric evidence only reranks
-//! a bounded shortlist; it never confirms an order or replaces OCR/cosine filtering.
+//! XFeat descriptors on portable Rust/ONNX. Geometry accepts only correspondences shared by
+//! independent descriptor matching and LighterGlue, with actual spatial support in both images.
 
 use image::{imageops::FilterType, DynamicImage};
 use imageproc::geometric_transformations::Projection;
 use rten::{Model, ValueView};
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: &str = "xfeat-lg-v5-coloured-parts-512px-192pts-fixed6-conf01-viewtop3-ransac1";
+pub const VERSION: &str = "xfeat-lg-v8-hanging-face-512px-192pts-fixed6-conf01-consensus-hull1";
 pub const SHORTLIST: usize = 20;
 const POINTS: usize = 192;
 
@@ -60,6 +60,17 @@ impl Extractor {
         if image.width() == 0 || image.height() == 0 {
             return Err("XFEAT_EMPTY".into());
         }
+        let subject = match super::cutout::matching_subject(image) {
+            Ok(subject) => subject.map(|(picture, _)| picture),
+            Err(()) => {
+                return Ok(Features {
+                    image_size: [image.width(), image.height()],
+                    points: Vec::new(),
+                    descriptors: Vec::new(),
+                })
+            }
+        };
+        let image = subject.as_ref().unwrap_or(image);
         let scale = (512.0 / image.width().max(image.height()) as f32).min(1.0);
         // The bundled TopK is 192. A minimum 128x128 grid gives at least 256 descriptors.
         let w = (((image.width() as f32 * scale) as u32 / 32) * 32).max(128);
@@ -143,11 +154,57 @@ pub fn compare(a: &Features, b: &Features) -> Result<Evidence, String> {
 }
 
 fn locate(a: &Features, b: &Features) -> Result<(Evidence, Region, Region), String> {
+    if !a.valid() || !b.valid() {
+        return Err("LIGHTERGLUE_INVALID_FEATURES".into());
+    }
+    let independent = descriptor_matches(a, b);
+    let raw: Vec<_> = independent
+        .iter()
+        .map(|&(i, j)| (a.points[i], b.points[j]))
+        .collect();
+    let raw_geometry = geometric_regions(&raw).0;
+    if !raw_geometry.verified() && !raw_geometry.promising() {
+        return Ok(Default::default());
+    }
+    // Learned confidence alone overmatches repeated lettering and generic contour fragments.
+    // Admit only correspondences independently supported by descriptor distance and ambiguity.
     let pairs: Vec<_> = super::lighterglue::match_indices(a, b)?
         .into_iter()
+        .filter(|pair| independent.contains(pair))
         .map(|(i, j)| (a.points[i], b.points[j]))
         .collect();
     Ok(geometric_regions(&pairs))
+}
+
+fn descriptor_matches(a: &Features, b: &Features) -> Vec<(usize, usize)> {
+    if a.points.len() < 4 || b.points.len() < 4 {
+        return Vec::new();
+    }
+    let mut forward = Vec::new();
+    let mut reverse = vec![(0usize, f32::NEG_INFINITY); b.descriptors.len()];
+    for (i, da) in a.descriptors.iter().enumerate() {
+        let (mut best, mut second, mut at) = (f32::NEG_INFINITY, f32::NEG_INFINITY, 0);
+        for (j, db) in b.descriptors.iter().enumerate() {
+            let score: f32 = da.iter().zip(db).map(|(x, y)| x * y).sum();
+            if score > best {
+                second = best;
+                best = score;
+                at = j;
+            } else if score > second {
+                second = score;
+            }
+            if score > reverse[j].1 {
+                reverse[j] = (i, score);
+            }
+        }
+        if best >= 0.78 && (1.0 - best) < 0.8 * (1.0 - second) {
+            forward.push((i, at));
+        }
+    }
+    forward
+        .into_iter()
+        .filter(|&(i, j)| reverse[j].0 == i)
+        .collect()
 }
 
 /// Each artwork view keeps its own budget of three photo/video frames. Extra sheet panels must
@@ -237,19 +294,11 @@ fn geometric_regions(pairs: &[([f32; 2], [f32; 2])]) -> (Evidence, Region, Regio
             }
         }
         if kept.len() > result.inliers {
-            let bounds = |axis, target| {
-                let coordinate =
-                    |p: &([f32; 2], [f32; 2])| if target { p.1[axis] } else { p.0[axis] };
-                let min = kept.iter().map(coordinate).fold(f32::INFINITY, f32::min);
-                let max = kept
-                    .iter()
-                    .map(coordinate)
-                    .fold(f32::NEG_INFINITY, f32::max);
-                max - min
-            };
             result.inliers = kept.len();
+            // A bounding rectangle counts empty space between distant clusters as evidence.
+            // Measure the actual convex support in BOTH images instead.
             result.coverage =
-                (bounds(0, false) * bounds(1, false)).min(bounds(0, true) * bounds(1, true));
+                support_area(kept.iter().map(|p| p.0)).min(support_area(kept.iter().map(|p| p.1)));
             artwork_region = kept.iter().fold([1.0, 1.0, 0.0, 0.0], |r: Region, (a, _)| {
                 [
                     r[0].min(a[0]),
@@ -269,6 +318,39 @@ fn geometric_regions(pairs: &[([f32; 2], [f32; 2])]) -> (Evidence, Region, Regio
         }
     }
     (result, artwork_region, region)
+}
+
+/// Area of the convex hull in normalized image coordinates. Collinear points have zero area.
+fn support_area(points: impl Iterator<Item = [f32; 2]>) -> f32 {
+    let mut points: Vec<_> = points.collect();
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    points.dedup();
+    if points.len() < 3 {
+        return 0.0;
+    }
+    let cross = |o: [f32; 2], a: [f32; 2], b: [f32; 2]| {
+        (a[0] - o[0]) as f64 * (b[1] - o[1]) as f64 - (a[1] - o[1]) as f64 * (b[0] - o[0]) as f64
+    };
+    let mut hull = Vec::with_capacity(points.len() * 2);
+    for &p in &points {
+        while hull.len() >= 2 && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    let lower = hull.len();
+    for &p in points.iter().rev().skip(1) {
+        while hull.len() > lower && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    (hull
+        .windows(2)
+        .map(|p| p[0][0] as f64 * p[1][1] as f64 - p[0][1] as f64 * p[1][0] as f64)
+        .sum::<f64>()
+        .abs()
+        * 0.5) as f32
 }
 
 /// Where to look again: the promising pair with the most agreeing points.
@@ -407,6 +489,57 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn distant_thin_clusters_do_not_turn_empty_space_into_coverage() {
+        let points: Vec<_> = (0..20)
+            .map(|i| {
+                let x = 0.1 + (i as f32 / 20.0) * 0.7;
+                [x, x + if i % 2 == 0 { 0.01 } else { -0.01 }]
+            })
+            .collect();
+        let pairs: Vec<_> = points.iter().map(|&p| (p, p)).collect();
+        let e = geometric(&pairs).0;
+        assert_eq!(e.inliers, 20);
+        assert!(e.coverage < 0.02);
+        assert!(!e.verified());
+        assert!(
+            (support_area([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].into_iter()) - 1.0)
+                .abs()
+                < 1e-6
+        );
+        assert_eq!(
+            support_area([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]].into_iter()),
+            0.0
+        );
+    }
+
+    #[test]
+    fn unrelated_engineer_whale_and_cyclist_doctor_have_insufficient_support() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/false-geometric-support.json")).unwrap();
+        for case in fixture.as_array().unwrap() {
+            let pairs: Vec<([f32; 2], [f32; 2])> =
+                serde_json::from_value(case["pairs"].clone()).unwrap();
+            let e = geometric(&pairs).0;
+            assert!(e.inliers >= 12, "must exercise the former false positive");
+            assert!(e.coverage < 0.08, "{e:?}");
+            assert!(!e.verified());
+        }
+    }
+
+    #[test]
+    fn learned_matches_alone_cannot_admit_the_four_unrelated_video_pairs() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/unrelated-artwork-videos.json")).unwrap();
+        for case in fixture.as_array().unwrap() {
+            let a: Features = serde_json::from_value(case["a"].clone()).unwrap();
+            let b: Features = serde_json::from_value(case["b"].clone()).unwrap();
+            assert!(case["old"]["inliers"].as_u64().unwrap() >= 12);
+            assert!(case["old"]["coverage"].as_f64().unwrap() >= 0.08);
+            assert!(!compare(&a, &b).unwrap().verified());
+        }
     }
 
     #[test]

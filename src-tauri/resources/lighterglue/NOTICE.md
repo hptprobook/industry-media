@@ -16,7 +16,9 @@ FP32, no early stopping or point pruning. Dynamic real point counts, maximum192 
 Coordinates are normalized using the true image dimensions before inference.
 The export expands the one-head attention and rotary encoding into portable ONNX operators,
 retaining the learned weights. Only the real log assignment matrix is returned;
-Rust applies the upstream mutual-best and confidence >0.1 filter, then RANSAC.
+Rust applies the upstream mutual-best and confidence >0.1 filter. The application independently
+requires MNN descriptor geometry/ambiguity evidence and accepts only shared correspondences
+through RANSAC with convex-hull support (ADR0017); learned confidence alone never admits a pair.
 Computed dustbin outputs, unused extractor tensors and adaptive confidence branches are omitted.
 This fixed six-layer configuration differs from the adaptive-pruning research benchmark.
 

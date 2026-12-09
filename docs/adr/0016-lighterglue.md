@@ -1,6 +1,6 @@
 # 0016 — XFeat with native LighterGlue
 
-Status: accepted, 2026-12-09. Supersedes the descriptor matcher in ADR0012.
+Status: matcher-only acceptance superseded by [ADR0017](0017-conservative-artwork-consensus.md), 2026-12-09. The initial rollout below produced false positives on real orders.
 
 The user accepted the extra CPU cost after a local benchmark. Keep XFeat extraction at512px,
 192 descriptors, and replace mutual nearest neighbours with the official learned LighterGlue.

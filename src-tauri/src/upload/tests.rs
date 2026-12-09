@@ -764,3 +764,25 @@ async fn qc_error_order_is_untouched_when_a_chosen_file_cannot_be_sent() {
     assert_eq!(outcome.failed.len(), 2);
     assert!(writes(&mock).is_empty());
 }
+
+#[tokio::test]
+async fn artwork_selection_over_four_images_or_one_video_never_writes() {
+    for images in [true, false] {
+        let (dir, db) = setup().await;
+        let (mock, token) = server(&[permission::ORDERS_READ, permission::ORDERS_EDIT]).await;
+        for n in 0..if images { 5 } else { 1 } {
+            assigned(&db, dir.path(), &format!("p{n}"), "SB1", "PW1", 60 + n).await;
+        }
+        assigned_video(&db, dir.path(), "v1").await;
+        if !images {
+            assigned_video(&db, dir.path(), "v2").await;
+        }
+        let plan = local(&db, dir.path()).await.unwrap().remove(0);
+        let ids: Vec<_> = plan.files.iter().map(|f| f.media_id.clone()).collect();
+        let outcome = upload_order(&db, &mock, &token, plan, &ids).await.unwrap();
+        assert!(outcome.uploaded.is_empty());
+        assert!(outcome.approval.is_none());
+        assert_eq!(outcome.failed.len(), ids.len());
+        assert!(outcome.failed.iter().all(|f| f.reason.contains("tối đa")));
+    }
+}

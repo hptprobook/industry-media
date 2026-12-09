@@ -243,6 +243,7 @@ pub async fn assign(db: &SqlitePool, sub_barcode: &str, media_ids: &[String]) ->
         .collect();
 
     let mut tx = db.begin().await?;
+    crate::artwork::selection::reserve_manual(&mut tx, sub_barcode, media_ids).await?;
     for id in media_ids {
         let held = ranked.get(id.as_str());
         let written = sqlx::query(

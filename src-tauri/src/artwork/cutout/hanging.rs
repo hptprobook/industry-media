@@ -1,0 +1,322 @@
+//! Detect a separate wall bracket above a substantial suspended face. Never infer identity from
+//! mounting hardware. All segmentation operates at a bounded resolution; no learned model needed.
+use image::{Rgb, RgbImage};
+
+pub(super) enum Focus {
+    Absent,
+    Uncertain,
+    Face { image: RgbImage, bounds: [u32; 4] },
+}
+struct Part {
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    pixels: Vec<usize>,
+}
+impl Part {
+    fn w(&self) -> usize {
+        self.x1 - self.x0 + 1
+    }
+    fn h(&self) -> usize {
+        self.y1 - self.y0 + 1
+    }
+    fn area(&self) -> usize {
+        self.w() * self.h()
+    }
+}
+fn neighbours(at: usize, w: usize, h: usize) -> impl Iterator<Item = usize> {
+    let (x, y) = (at % w, at / w);
+    (y.saturating_sub(1)..=(y + 1).min(h - 1))
+        .flat_map(move |yy| (x.saturating_sub(1)..=(x + 1).min(w - 1)).map(move |xx| yy * w + xx))
+}
+fn bracket(p: &Part, labels: &[usize], id: usize, w: usize, h: usize) -> bool {
+    if p.w() < w / 4 || p.h() < h / 10 || p.pixels.len() < p.w() * 3 {
+        return false;
+    }
+    // A mounting plate is a solid narrow vertical strip near either end of the projecting arm.
+    // Dimension lines are too thin; a plain rectangular sign is too broad.
+    let y0 = p.y0 + p.h() / 32;
+    let y1 = p.y1 - p.h() / 32;
+    let mut run = 0usize;
+    let mut plates = 0usize;
+    for x in p.x0..=p.x1 + 1 {
+        let edge = x <= p.x1 && (x < p.x0 + p.w() / 4 || x > p.x1 - p.w() / 4);
+        let solid = edge
+            && (y0..=y1).filter(|&y| labels[y * w + x] == id).count() * 100 >= (y1 - y0 + 1) * 94;
+        if solid {
+            run += 1;
+        } else {
+            if run >= 3.max(p.w() * 3 / 100) && run <= p.w() / 5 {
+                plates += 1;
+            }
+            run = 0;
+        }
+    }
+    // Two full-height side rails belong to a frame, not a single wall mounting plate.
+    plates == 1
+}
+
+pub(super) fn focus(picture: &RgbImage) -> Focus {
+    let small = image::imageops::thumbnail(picture, 512, 512);
+    let (w, h) = (small.width() as usize, small.height() as usize);
+    if w < 64 || h < 64 {
+        return Focus::Absent;
+    }
+    let border: Vec<_> = small
+        .enumerate_pixels()
+        .filter(|(x, y, _)| *x == 0 || *y == 0 || *x as usize == w - 1 || *y as usize == h - 1)
+        .map(|(_, _, p)| p.0)
+        .collect();
+    let background: [u8; 3] = std::array::from_fn(|c| {
+        let mut v: Vec<_> = border.iter().map(|p| p[c]).collect();
+        v.sort_unstable();
+        v[v.len() / 2]
+    });
+    let delta = |p: [u8; 3]| {
+        (0..3)
+            .map(|c| p[c].abs_diff(background[c]))
+            .max()
+            .unwrap_or(0)
+    };
+    let flat = border.iter().filter(|&&p| delta(p) <= 6).count() * 4 >= border.len() * 3;
+    let ink: Vec<bool> = small
+        .pixels()
+        .map(|p| {
+            if flat {
+                delta(p.0) > 6
+            } else {
+                *p.0.iter().max().unwrap() < 112
+            }
+        })
+        .collect();
+    // Opening disconnects thin chains while retaining the plate/arm and the sign's solid rim.
+    let eroded: Vec<bool> = (0..ink.len())
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            x > 0 && y > 0 && x + 1 < w && y + 1 < h && neighbours(i, w, h).all(|j| ink[j])
+        })
+        .collect();
+    let opened: Vec<bool> = (0..ink.len())
+        .map(|i| neighbours(i, w, h).any(|j| eroded[j]))
+        .collect();
+    let mut labels = vec![0usize; ink.len()];
+    let mut parts = Vec::new();
+    let mut stack = Vec::new();
+    for start in 0..ink.len() {
+        if !opened[start] || labels[start] != 0 {
+            continue;
+        }
+        let id = parts.len() + 1;
+        labels[start] = id;
+        stack.push(start);
+        let mut p = Part {
+            x0: w,
+            y0: h,
+            x1: 0,
+            y1: 0,
+            pixels: Vec::new(),
+        };
+        while let Some(at) = stack.pop() {
+            p.x0 = p.x0.min(at % w);
+            p.x1 = p.x1.max(at % w);
+            p.y0 = p.y0.min(at / w);
+            p.y1 = p.y1.max(at / w);
+            p.pixels.push(at);
+            for next in neighbours(at, w, h) {
+                if opened[next] && labels[next] == 0 {
+                    labels[next] = id;
+                    stack.push(next);
+                }
+            }
+        }
+        parts.push(p);
+    }
+    let brackets: Vec<_> = parts
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| bracket(p, &labels, i + 1, w, h))
+        .collect();
+    if brackets.is_empty() {
+        return Focus::Absent;
+    }
+    let body = parts
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| {
+            let aspect = p.w() as f32 / p.h() as f32;
+            (0.45..=2.2).contains(&aspect)
+                && p.area() * 16 >= w * h
+                && p.pixels.len() * 100 >= w * h
+                && brackets.iter().any(|(j, b)| {
+                    i != j
+                        && p.y0 > b.y0 + b.h() * 3 / 10
+                        && p.y1 > b.y1 + p.h() / 5
+                        && p.w() * 5 >= b.w() * 2
+                        && p.h() * 2 >= b.h()
+                        && p.x0 + p.w() / 2 >= b.x0.saturating_sub(b.w() / 5)
+                        && p.x0 + p.w() / 2 <= b.x1 + b.w() / 5
+                })
+        })
+        .max_by_key(|(_, p)| p.area());
+    let Some((_, body)) = body else {
+        return Focus::Uncertain;
+    };
+    // Recover fine strokes from the original threshold, bounded to the body's box. The closed
+    // face is seeded independently of the bracket, so chains cannot lead back into the arm.
+    let mut mask = vec![false; ink.len()];
+    stack.extend(body.pixels.iter().copied());
+    while let Some(at) = stack.pop() {
+        let (x, y) = (at % w, at / w);
+        if mask[at] || !ink[at] || x < body.x0 || x > body.x1 || y < body.y0 || y > body.y1 {
+            continue;
+        }
+        mask[at] = true;
+        for next in neighbours(at, w, h) {
+            if !mask[next] {
+                stack.push(next);
+            }
+        }
+    }
+    let sx = picture.width() as f32 / w as f32;
+    let sy = picture.height() as f32 / h as f32;
+    let bounds = [
+        (body.x0 as f32 * sx).floor() as u32,
+        (body.y0 as f32 * sy).floor() as u32,
+        ((body.x1 + 1) as f32 * sx)
+            .ceil()
+            .min(picture.width() as f32) as u32,
+        ((body.y1 + 1) as f32 * sy)
+            .ceil()
+            .min(picture.height() as f32) as u32,
+    ];
+    let image = RgbImage::from_fn(picture.width(), picture.height(), |x, y| {
+        let xx = (x as f32 / sx) as usize;
+        let yy = (y as f32 / sy) as usize;
+        if mask[yy.min(h - 1) * w + xx.min(w - 1)] {
+            *picture.get_pixel(x, y)
+        } else {
+            Rgb([255, 255, 255])
+        }
+    });
+    Focus::Face { image, bounds }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn drawing(with_face: bool) -> RgbImage {
+        RgbImage::from_fn(512, 640, |x, y| {
+            let plate = (40..66).contains(&x) && (35..230).contains(&y);
+            let arm = (60..430).contains(&x) && (40..65).contains(&y);
+            let chain = (160..162).contains(&x) && (65..250).contains(&y);
+            let face =
+                with_face && (x as i32 - 285).pow(2) + (y as i32 - 420).pow(2) < 170_i32.pow(2);
+            if plate || arm || chain {
+                Rgb([0, 0, 0])
+            } else if face {
+                Rgb([30, 90, 180])
+            } else {
+                Rgb([220, 220, 220])
+            }
+        })
+    }
+    #[test]
+    fn drops_the_bracket_on_either_side_and_does_not_keep_hardware_only() {
+        for picture in [
+            drawing(true),
+            image::imageops::flip_horizontal(&drawing(true)),
+        ] {
+            let Focus::Face { image, bounds } = focus(&picture) else {
+                panic!("face not isolated");
+            };
+            assert!(bounds[1] > 230);
+            let face = image::imageops::crop_imm(
+                &image,
+                bounds[0],
+                bounds[1],
+                bounds[2] - bounds[0],
+                bounds[3] - bounds[1],
+            )
+            .to_image();
+            assert!(
+                matches!(focus(&face), Focus::Absent),
+                "a plain face must not be mistaken for mounting hardware"
+            );
+            assert_eq!(*image.get_pixel(50, 80), Rgb([255, 255, 255]));
+            assert_eq!(*image.get_pixel(512 - 50, 80), Rgb([255, 255, 255]));
+            assert_ne!(*image.get_pixel(285, 420), Rgb([255, 255, 255]));
+        }
+        assert!(matches!(focus(&drawing(false)), Focus::Uncertain));
+        assert!(matches!(
+            focus(&RgbImage::from_pixel(512, 640, Rgb([220, 220, 220]))),
+            Focus::Absent
+        ));
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires HANGING_TASK; read-only actual artwork/photo/video regression"]
+async fn same_bracket_different_faces_are_not_geometric_matches() {
+    use crate::artwork::{
+        cutout, frames,
+        local_features::{self, Extractor},
+    };
+    let root = std::path::PathBuf::from(std::env::var("HANGING_TASK").unwrap());
+    let samples: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("samples.json")).unwrap()).unwrap();
+    let art =
+        frames::decode(&std::fs::read(samples["artwork"].as_str().unwrap()).unwrap()).unwrap();
+    let drawings = cutout::artwork_views(art.clone());
+    assert_eq!(
+        drawings.len(),
+        1,
+        "a detected bracket must not leave an unmasked original fallback"
+    );
+    assert!(drawings[0].height() < art.height());
+    let model = Extractor::new().unwrap();
+    let a: Vec<_> = drawings
+        .iter()
+        .map(|im| model.extract(im).unwrap())
+        .collect();
+    assert!(local_features::compare(&a[0], &a[0]).unwrap().verified());
+    let mut result = Vec::new();
+    for media in samples["media"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["id"] != "33a0f1ff-d2d3-4dc4-83a2-5b0f39675413")
+    {
+        let pictures = frames::media_images(
+            std::path::Path::new(media["path"].as_str().unwrap()),
+            media["mime"].as_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        let mut max = 0;
+        for picture in pictures {
+            let mut views = vec![picture.clone()];
+            if let Some(face) = cutout::photo_view(&picture) {
+                views.push(face);
+            }
+            for view in views {
+                let b = model.extract(&view).unwrap();
+                let e = local_features::compare(&a[0], &b).unwrap();
+                max = max.max(e.inliers);
+                assert!(!e.verified(), "different hanging faces: {e:?}");
+                assert!(
+                    local_features::compare(&b, &b).unwrap().verified(),
+                    "face detail must remain usable"
+                );
+            }
+        }
+        println!("{}: max inliers={max}", media["id"]);
+        result.push(serde_json::json!({"id":media["id"],"old":media["old"],"new_max_inliers":max,"verified":false}));
+    }
+    std::fs::write(
+        root.join("regression.json"),
+        serde_json::to_vec_pretty(&result).unwrap(),
+    )
+    .unwrap();
+}

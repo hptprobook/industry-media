@@ -37,6 +37,9 @@ async fn forget_text(
         return Ok(());
     }
     let mut change = db.begin().await?;
+    sqlx::query("DELETE FROM artwork_text_variants")
+        .execute(&mut *change)
+        .await?;
     sqlx::query("DELETE FROM artwork_texts")
         .execute(&mut *change)
         .await?;

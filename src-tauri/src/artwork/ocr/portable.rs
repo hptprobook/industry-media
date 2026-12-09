@@ -210,6 +210,7 @@ mod tests {
         let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
         for sql in [
             "CREATE TABLE artwork_texts (sha256 TEXT, text TEXT)",
+            "CREATE TABLE artwork_text_variants (sha256 TEXT, variants TEXT)",
             "CREATE TABLE media_texts (media_id TEXT, text TEXT)",
             "INSERT INTO artwork_texts VALUES ('a', 'old')",
         ] {

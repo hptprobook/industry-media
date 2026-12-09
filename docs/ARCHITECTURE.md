@@ -138,8 +138,8 @@ cũ; app xoá `evidence/recognition/` khi khởi động. Quyết định cũ: [
 - `sync.rs`: đọc hàng chờ Media, dùng lại thumbnail/OCR đã cache, trích XFeat trên ảnh và view tách nền.
   OCR và XFeat dùng chung lần decode ảnh/6 frame video. Ghi summary/evidence tăng dần mỗi media.
 - `service.rs`: summary64 (mean-pool local descriptors, L2 normalize) chỉ lấy shortlist20, không làm
-  confidence. `detail_cache.rs`: so LighterGlue (six layers, confidence >0.1, không pruning/early stop) + RANSAC trên tối đa ba frame có summary gần nhất cho từng artwork view;
-  bằng chứng phải có >=12 inliers, tỷ lệ >=35%, độ phủ >=8% cả hai ảnh.
+  confidence. `detail_cache.rs`: yêu cầu MNN descriptor + ratio ambiguity xác minh độc lập, sau đó chỉ dùng correspondence chung với LighterGlue (six layers, confidence >0.1) + RANSAC trên tối đa ba frame có summary gần nhất cho từng artwork view;
+  bằng chứng phải có >=12 inliers, tỷ lệ >=35%, diện tích convex hull >=8% cả hai ảnh (không dùng bounding rectangle).
 - `matching.rs`: xét từng media độc lập; gộp OCR khớp chữ, XFeat geometry hợp lệ và media đã confirmed. Điểm hình học đã verified hiện trước; OCR-only là fallback. Media chưa khớp chữ vẫn được so XFeat trong shortlist riêng, kể cả khi cùng đơn đã có media khớp chữ.
   Không dùng cutoff cosine0.6. `similarity` giữ ở DTO cho tương thích, trả null cho kết quả XFeat.
 - Bảng summary `artwork_embeddings`/`media_embeddings` vẫn giữ tên schema cũ, model_version dùng chung XFeat/LighterGlue và phiên bản view/cache; không đọc evidence của bản cũ.
@@ -147,7 +147,7 @@ cũ; app xoá `evidence/recognition/` khi khởi động. Quyết định cũ: [
   Cả Album và So artwork đọc chung evidence từ SQLite, không chạy model khi refresh page.
 - Cache descriptor JSON theo version ở artwork/detail; cache cũ và confirmation giữ nguyên.
 - Commands artwork_* giữ nguyên API; modelInstalled luôn true vì model đóng kèm.
-- Quyết định hiện tại: [ADR 0016](adr/0016-lighterglue.md), kế thừa [ADR 0012](adr/0012-xfeat-only.md); [ADR 0011](adr/0011-artwork-matching-dinov2-candle.md) là lịch sử.
+- Quyết định hiện tại: [ADR 0017](adr/0017-conservative-artwork-consensus.md), sửa [ADR 0016](adr/0016-lighterglue.md), kế thừa [ADR 0012](adr/0012-xfeat-only.md); [ADR 0011](adr/0011-artwork-matching-dinov2-candle.md) là lịch sử.
 
 ## Quản lý ảnh/video đã tải
 
@@ -211,3 +211,33 @@ Migration19 adds `supplement_media` reservations and uploaded/synced receipts. R
 `service::evidence_strength` is shared by final match ranking, Album suggestions and automatic ownership selection. Verified geometric inlier counts are primary. OCR character evidence is used only when no verified geometry is available, and does not break geometric ties across different remote order codes. Summary cosine remains shortlist-only; a media's rank within one order is never compared with ranks from other orders.
 
 Automation gathers every eligible pending-order candidate per unassigned media after the complete scan barrier, then selects the highest score. Different media in the same album may select different orders. A strongest-score tie between distinct pwOrderIds remains unassigned. Equal candidates for the same remote order are resolved by a stable sub-barcode key, avoiding iteration-dependent ownership. Existing confirmations and rejections are preserved; this change does not reshuffle already assigned/uploaded media or admit arbitrary pinned-order lookups to automatic upload.
+
+## Artwork assignment selection
+
+Migration20 stores `assignment_source` (manual/automatic), geometric inlier score and text fallback score on `artwork_confirmations`. Historical origins default to manual unless a matching system assignment audit is at least as recent as the confirmation. Uploaded/approved ownership stays protected.
+
+Exhaustive indexing clears replaceable automatic ownership in its matching snapshot so every order can be compared again. Assignment then recomputes those automatic choices under a SQLite writer transaction, resolves best order per media, sorts by shared evidence strength, and fills at most 4 images/1 video per pwOrderId (same-order subitems share capacity). Equal scores retain existing choices before stable media-id ordering; a cross-order tie remains unassigned. Unselected files retain their physical albums. The cap never supplies evidence to admit otherwise unqualified media.
+
+`artwork/selection.rs` shares capacity with individual/bulk confirmation and Album assignment. An explicit manual choice can evict the weakest unsent automatic choice, never another manual/approved/uploaded choice. The main artwork uploader checks the exact chosen set before any remote writes and allows a valid subset of a legacy overfilled assignment. Packaging and supplement upload paths do not use this capacity rule.
+
+## Personalized lettering acceptance
+
+Migration21 caches OCR strings per artwork panel, built from cached full JPEGs during indexing. Single designs use one identity. OCR engine invalidation also clears this cache. A missing cache falls back to the complete whole-picture text, never to geometry-only acceptance for readable personalized artwork.
+
+`personalization.rs` verifies complete expected token sets against OCR without edit-distance tolerance. Entirely expected glued words may be segmented; unknown tokens, missing expected words, altered names/dates or a mixture of recipients from different panels cannot establish identity. Matching applies this independently per artwork picture in Album/UI/automatic candidate lists before geometry ranking. Artwork without meaningful lettering still uses the geometric checks. Existing geometry tests for unreadable personalized media now verify that descriptors may be cached while admission stays blocked.
+
+Automatic finish also checks personalized identity for already confirmed files and keeps the entire order out of the send batch if any chosen file is unverified. Manual ownership remains available for review instead of silently being removed. Exact OCR matching is deliberately conservative and can send legitimate files to manual review when recognition contains noise. Significant-word normalization is augmented by preserved short initials and rejoined vertical-letter runs.
+
+## Suspended sign hardware exclusion
+
+`cutout/hanging.rs` segments a substantial suspended face below an asymmetric wall mounting plate/arm. Analysis is bounded to512px; thresholding separates flat artwork foreground or dark hardware on a light photo background, then opening removes thin chain links. A sustained narrow side plate distinguishes the mounting arm from a circular face or ordinary rectangular frame. Fine face strokes are recovered within the independently seeded face bounds.
+
+Artwork/photo additional views contain only the face when confidently detected. The extractor also masks hardware on original frames while preserving their pixel coordinate system for localization/zoom. A confident mounting-plate detection without a separable face yields empty features, never hardware evidence. Images without a detected bracket keep the existing pipeline. This is conservative geometric detection for visible detached bracket/face assemblies, not a general learned segmentation guarantee for all fixtures/backgrounds.
+
+Feature version v8 hanging-face invalidates summary/descriptor/pair evidence. Migration22 clears derived OCR variants to rebuild them from the face-focused views. Original preview files are preserved, and the strict lettering/assignment-capacity checks still apply. Real cached dog/bakery versus loon photo/video regression rejects every checked view after exclusion (former32/13inliers become0); face self-matches remain verified.
+
+Verified lettering now ranks before geometry-only evidence across competing orders. Within the verified-lettering class, geometric inliers determine strength; an equal geometric score is not broken by text length. Automatic provenance stores geometric and verified-text scores separately, and explicit-choice capacity eviction uses the same priority.
+
+Group-photo acceptance permits multiple complete approved variants. Unique words must form coherent complete identity runs, and every observed word must belong to the completed variants. A simple union of two panel token bags is insufficient because it would accept swapped recipients. Unreadable/interleaved ambiguous OCR remains for review.
+
+Vertical single-letter OCR runs are rejoined before personalized verification, and Picture retains raw OCR instead of relying only on the old ≥3-character keyword list. Generic words such as FAMILY/HOME/WELCOME are consistency checks: they cannot create text-only admission or outrank geometric evidence as an identity. A generic-only match needs independent verified geometry; a partial/mismatched surname remains unverified. The regression set includes both ELITE BODIES vs39-point STRENGTH/POWER and PHAM/FAMILY vsPEYTON FAMILY.

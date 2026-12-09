@@ -41,7 +41,9 @@
   "bundle": {
     "resources": {
       "resources/xfeat/LICENSE": "resources/xfeat/LICENSE",
-      "resources/xfeat/NOTICE.md": "resources/xfeat/NOTICE.md"
+      "resources/xfeat/NOTICE.md": "resources/xfeat/NOTICE.md",
+      "resources/lighterglue/LICENSE": "resources/lighterglue/LICENSE",
+      "resources/lighterglue/NOTICE.md": "resources/lighterglue/NOTICE.md"
     },
     "active": true,
     "targets": "all",

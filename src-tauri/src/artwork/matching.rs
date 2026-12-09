@@ -15,6 +15,27 @@ struct Picture {
     sha: String,
     vectors: Vec<Vec<f32>>,
     words: Vec<String>,
+    variants: Option<Vec<String>>,
+    raw_text: String,
+}
+
+impl Picture {
+    fn identity_words(&self, media: &str) -> Option<Vec<String>> {
+        let variants = self
+            .variants
+            .clone()
+            .unwrap_or_else(|| vec![self.raw_text.clone()]);
+        let needs_text =
+            super::personalization::meaningful(&super::personalization::tokens(&self.raw_text))
+                || variants.iter().any(|v| {
+                    super::personalization::meaningful(&super::personalization::tokens(v))
+                });
+        if needs_text {
+            super::personalization::verify(&variants, media)
+        } else {
+            Some(Vec::new())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -51,7 +72,9 @@ mod tests {
                 pictures: vec![Picture {
                     sha: "sha".into(),
                     vectors: vec![vec![1.0, 0.0]],
+                    raw_text: words.join(" "),
                     words,
+                    variants: None,
                 }],
             }],
             media: vec![media("look-alike", 0.95, "MASON"), media("detail", 0.8, "")],
@@ -79,13 +102,14 @@ mod tests {
         m.media[1].info.confirmed_sub_barcode = Some("another-order".into());
         assert_eq!(m.ranked(&m.orders[0]).len(), 0);
         let text = fixture(vec!["MASON".into()]);
-        assert_eq!(text.ranked(&text.orders[0])[0].media.info.id, "detail");
-        assert_eq!(text.ranked(&text.orders[0])[1].media.info.id, "look-alike");
+        assert_eq!(text.ranked(&text.orders[0])[0].media.info.id, "look-alike");
+        assert_eq!(text.ranked(&text.orders[0]).len(), 1);
     }
 
     #[test]
     fn media_marked_wrong_leaves_that_order_only_unless_chosen_again() {
         let mut m = fixture(vec!["MASON".into()]);
+        m.media[1].text = "MASON".into();
         m.media[0].rejected = vec!["another-order".into()];
         assert_eq!(m.ranked(&m.orders[0]).len(), 2);
         m.media[0].rejected = vec!["order".into()];
@@ -104,6 +128,89 @@ mod tests {
     }
 
     #[test]
+    fn wrong_personalization_cannot_use_high_geometry_or_manual_ownership_for_auto_upload() {
+        let mut m = fixture(vec![
+            "Dan".into(),
+            "Feist".into(),
+            "Adam".into(),
+            "Cogdill".into(),
+            "MAB".into(),
+            "Jeff".into(),
+            "Haidex".into(),
+        ]);
+        m.orders[0].pictures[0].variants = Some(vec![
+            "Dan Feist Extra Mile Award 2026 Adam Cogdill".into(),
+            "MAB Associate of the Year 2026 Jeff Haidex".into(),
+        ]);
+        m.media[0].text = "Dan Feist Extra Mile Award 2026 Jeff Haidex".into();
+        m.media[1].text = "MAB Associate of the Year 2026 Jeff Haidex".into();
+        m.texts = m
+            .media
+            .iter()
+            .map(|media| Haystack::new(&media.text))
+            .collect();
+        m.detail.pairs.insert(
+            detail_cache::key("sha", "look-alike"),
+            Evidence {
+                matches: 110,
+                inliers: 100,
+                coverage: 0.5,
+            },
+        );
+        let ranked = m.ranked(&m.orders[0]);
+        assert_eq!(
+            ranked.len(),
+            1,
+            "a cap is not a reason to fill with a wrong recipient"
+        );
+        assert_eq!(ranked[0].media.info.id, "detail");
+        assert!(!m.identity_verified("order", "look-alike"));
+        assert!(m.identity_verified("order", "detail"));
+        m.media[0].info.confirmed_sub_barcode = Some("order".into());
+        assert_eq!(
+            m.ranked(&m.orders[0]).len(),
+            2,
+            "manual ownership remains visible for review"
+        );
+        assert!(
+            !m.identity_verified("order", "look-alike"),
+            "manual ownership cannot bypass automatic name verification"
+        );
+    }
+
+    #[test]
+    fn a_generic_family_word_cannot_confirm_an_unrelated_shape() {
+        let mut m = fixture(vec!["family".into()]);
+        m.media[0].text = "family".into();
+        m.media[1].text = "PEYTON FAMILY".into();
+        m.detail = detail_cache::Scores::default();
+        assert!(m.ranked(&m.orders[0]).is_empty());
+        assert!(!m.identity_verified("order", "look-alike"));
+        m.orders[0].pictures[0].raw_text = "P\nH\nA\nM\n-family-".into();
+        assert!(m.ranked(&m.orders[0]).is_empty());
+        m.media[0].text = "PHAM FAMILY".into();
+        assert_eq!(m.ranked(&m.orders[0])[0].media.info.id, "look-alike");
+    }
+
+    #[test]
+    fn elite_bodies_cannot_match_strength_power_video_with_39_inliers() {
+        let mut m = fixture(vec!["ELITE".into(), "BODIES".into()]);
+        m.media[1].text = "STRENGTH\nPIWER\nSTRENGTH\nPOWER\nWER\nMAAUTA".into();
+        m.detail.pairs.insert(
+            detail_cache::key("sha", "detail"),
+            Evidence {
+                matches: 50,
+                inliers: 39,
+                coverage: 0.5,
+            },
+        );
+        assert!(m.ranked(&m.orders[0]).is_empty());
+        assert!(!m.identity_verified("order", "detail"));
+        m.media[1].text = "ELITE BODIES".into();
+        assert_eq!(m.ranked(&m.orders[0])[0].media.info.id, "detail");
+    }
+
+    #[test]
     fn missing_cache_preserves_baseline() {
         let mut m = fixture(Vec::new());
         m.detail = detail_cache::Scores::default();
@@ -111,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn one_text_match_keeps_verified_photo_and_video_matches() {
+    fn personalized_media_needs_text_even_when_geometry_is_verified() {
         let mut m = fixture(vec!["MASON".into()]);
         let mut video_info = m.media[1].info.clone();
         video_info.id = "video".into();
@@ -141,6 +248,16 @@ mod tests {
             rejected: Vec::new(),
         });
         m.texts.push(Haystack::new(""));
+        assert_eq!(
+            m.ranked(&m.orders[0])
+                .iter()
+                .map(|r| r.media.info.id.as_str())
+                .collect::<Vec<_>>(),
+            ["look-alike"]
+        );
+        assert!(!m.identity_verified("order", "video"));
+        m.media[1].text = "MASON".into();
+        m.media[2].text = "MASON".into();
         let ranked = m.ranked(&m.orders[0]);
         assert_eq!(
             ranked
@@ -195,9 +312,19 @@ pub struct Matching {
 impl Matching {
     pub async fn load(db: &SqlitePool) -> AppResult<Self> {
         let mut artwork: HashMap<String, Vec<Picture>> = HashMap::new();
+        let variant_rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT sha256,variants FROM artwork_text_variants")
+                .fetch_all(db)
+                .await?;
+        let variants: HashMap<String, Vec<String>> = variant_rows
+            .into_iter()
+            .filter_map(|(sha, json)| serde_json::from_str(&json).ok().map(|v| (sha, v)))
+            .collect();
         for reference in store::references(db).await? {
             let picture = Picture {
                 words: text_match::words(&reference.text),
+                raw_text: reference.text.clone(),
+                variants: variants.get(&reference.sha256).cloned(),
                 sha: reference.sha256,
                 vectors: reference.vectors,
             };
@@ -247,21 +374,59 @@ impl Matching {
         }
     }
 
+    /// Names/lettering must be verified independently, including for a previously confirmed file
+    /// before automatic upload. Keeping manual ownership does not waive this upload requirement.
+    pub fn identity_verified(&self, sub_barcode: &str, media_id: &str) -> bool {
+        let Some(order) = self
+            .orders
+            .iter()
+            .find(|o| o.order.sub_barcode == sub_barcode)
+        else {
+            return false;
+        };
+        let Some(media) = self.media.iter().find(|m| m.info.id == media_id) else {
+            return false;
+        };
+        order.pictures.iter().any(|picture| {
+            picture.identity_words(&media.text).is_some_and(|words| {
+                words.is_empty()
+                    || super::personalization::distinctive(&words)
+                    || self
+                        .detail
+                        .pairs
+                        .get(&super::detail_cache::key(&picture.sha, media_id))
+                        .is_some_and(|e| e.verified())
+            })
+        })
+    }
+
     /// Only OCR, geometrically verified XFeat matches and the user's confirmations are shown.
     pub fn ranked(&self, order: &OrderArtwork) -> Vec<Ranked<'_>> {
         let mut ranked = self.candidates(order);
         for item in &mut ranked {
-            let evidence = order
-                .hashes()
-                .filter_map(|sha| {
-                    self.detail
-                        .pairs
-                        .get(&super::detail_cache::key(sha, &item.media.info.id))
-                })
-                .filter(|e| e.verified())
-                .map(|e| e.inliers)
-                .max();
-            item.detail_matches = evidence;
+            let mut best = None;
+            let mut matched_words = Vec::new();
+            for picture in &order.pictures {
+                let Some(words) = picture.identity_words(&item.media.text) else {
+                    continue;
+                };
+                if super::personalization::distinctive(&words)
+                    && words.iter().map(String::len).sum::<usize>()
+                        > matched_words.iter().map(String::len).sum()
+                {
+                    matched_words = words;
+                }
+                if let Some(e) = self
+                    .detail
+                    .pairs
+                    .get(&super::detail_cache::key(&picture.sha, &item.media.info.id))
+                    .filter(|e| e.verified())
+                {
+                    best = Some(best.unwrap_or(0).max(e.inliers));
+                }
+            }
+            item.detail_matches = best;
+            item.words = matched_words;
             item.similarity = None;
         }
         ranked.retain(|r| {

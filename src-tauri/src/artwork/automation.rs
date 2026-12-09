@@ -174,7 +174,7 @@ struct Candidate {
 }
 
 impl Candidate {
-    fn strength(&self) -> (usize, usize) {
+    fn strength(&self) -> (usize, usize, usize) {
         super::service::evidence_strength(Some(self.detail_matches), &self.words)
     }
 }
@@ -197,7 +197,30 @@ fn choose(candidates: Vec<Candidate>) -> Option<Candidate> {
 }
 
 async fn assign(db: &SqlitePool) -> AppResult<()> {
-    let matching = Matching::load(db).await?;
+    let mut tx = db.begin().await?;
+    super::selection::lock(&mut tx).await?;
+    let replaceable: Vec<String> = sqlx::query_scalar(
+        "SELECT a.media_id FROM artwork_confirmations a WHERE a.assignment_source='automatic' AND a.approved_at IS NULL AND NOT EXISTS(SELECT 1 FROM uploaded_media u WHERE u.media_id=a.media_id)")
+        .fetch_all(&mut *tx).await?;
+    let mut matching = Matching::load(db).await?;
+    for media in &mut matching.media {
+        if replaceable.contains(&media.info.id) {
+            media.info.confirmed_sub_barcode = None;
+        }
+    }
+    let held: Vec<(String, String)> = sqlx::query_as(
+        "SELECT COALESCE(a.pw_order_id,a.sub_barcode),m.mime_type FROM artwork_confirmations a
+         JOIN telegram_media m ON m.id=a.media_id WHERE a.sub_barcode IS NOT NULL
+         AND a.media_id NOT IN (SELECT value FROM json_each(?))",
+    )
+    .bind(serde_json::json!(replaceable).to_string())
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut capacities: BTreeMap<String, super::selection::Slots> = BTreeMap::new();
+    for (key, mime) in held {
+        capacities.entry(key).or_default().add(&mime);
+    }
+
     let mut by_media: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
     let mut unmatched = 0;
     let mut ambiguous = 0;
@@ -226,6 +249,7 @@ async fn assign(db: &SqlitePool) -> AppResult<()> {
                 });
         }
     }
+    let mut winners = Vec::new();
     for media in &matching.media {
         if media.info.confirmed_sub_barcode.is_some() {
             continue;
@@ -238,29 +262,45 @@ async fn assign(db: &SqlitePool) -> AppResult<()> {
             ambiguous += 1;
             continue;
         };
-        // Recheck rejections/ownership atomically: a click made after the snapshot still wins.
-        let inserted = sqlx::query(
-            "INSERT INTO artwork_confirmations(media_id,sub_barcode,rank,similarity,model_version,pw_order_id)
-             SELECT m.id,o.sub_barcode,?3,NULL,?4,o.pw_order_id
+        winners.push((best, media.info.mime_type.clone()));
+    }
+    winners.sort_by(|a, b| {
+        b.0.strength()
+            .cmp(&a.0.strength())
+            .then_with(|| {
+                replaceable
+                    .contains(&b.0.media_id)
+                    .cmp(&replaceable.contains(&a.0.media_id))
+            })
+            .then(a.0.media_id.cmp(&b.0.media_id))
+    });
+    // Rebuild only unuploaded automatic ownership; losing files stay in their original albums.
+    sqlx::query("DELETE FROM artwork_confirmations WHERE media_id IN (SELECT value FROM json_each(?)) AND assignment_source='automatic'")
+        .bind(serde_json::json!(replaceable).to_string()).execute(&mut *tx).await?;
+    for (best, mime) in winners {
+        if !capacities
+            .entry(best.pw_order_id.clone())
+            .or_default()
+            .add(&mime)
+        {
+            continue;
+        }
+        let written=sqlx::query(
+            "INSERT INTO artwork_confirmations(media_id,sub_barcode,rank,similarity,model_version,pw_order_id,assignment_source,assignment_points,assignment_text)
+             SELECT m.id,o.sub_barcode,?3,NULL,?4,o.pw_order_id,'automatic',?5,?6
              FROM telegram_media m JOIN telegram_chats c ON c.account_id=m.account_id AND c.chat_id=m.chat_id AND c.workflow='media'
              JOIN artwork_orders o ON o.sub_barcode=?2 AND o.pinned=0
              WHERE m.id=?1 AND m.download_status='completed' AND NOT EXISTS(SELECT 1 FROM packaging_results p WHERE p.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id) AND NOT EXISTS
                  (SELECT 1 FROM artwork_rejections r WHERE r.media_id=m.id AND r.sub_barcode=o.sub_barcode)
-             ON CONFLICT(media_id) DO NOTHING",
-        ).bind(&best.media_id).bind(&best.sub_barcode).bind(best.rank)
-            .bind(super::local_features::VERSION).execute(db).await?;
-        if inserted.rows_affected() == 0 {
-            continue;
+             ON CONFLICT(media_id) DO NOTHING")
+            .bind(&best.media_id).bind(&best.sub_barcode).bind(best.rank).bind(super::local_features::VERSION)
+            .bind(best.detail_matches as i64).bind(best.words.iter().map(|w|w.chars().count()).sum::<usize>() as i64).execute(&mut *tx).await?;
+        if written.rows_affected() > 0 {
+            sqlx::query("INSERT INTO audit_events(id,actor,action,target,detail) VALUES(?,'system','automation.assigned',?,?)")
+                .bind(uuid::Uuid::new_v4().to_string()).bind(&best.media_id).bind(serde_json::to_string(&best).map_err(|e|AppError::Internal(e.to_string()))?).execute(&mut *tx).await?;
         }
-        audit::record(
-            db,
-            Actor::System,
-            "automation.assigned",
-            Some(&best.media_id),
-            Some(&serde_json::json!(best)),
-        )
-        .await?;
     }
+    tx.commit().await?;
     update(|s| {
         s.unmatched_files = unmatched;
         s.ambiguous_files = ambiguous;
@@ -272,6 +312,18 @@ pub async fn finish(state: &AppState, scanned: &BTreeSet<String>) -> AppResult<(
     set_phase("assigning", None);
     assign(&state.db).await?;
     // Freeze the WHOLE upload list before the first request. Later arrivals await the next batch.
+    let checked = Matching::load(&state.db).await?;
+    let identity_ok: std::collections::HashSet<_> = checked
+        .media
+        .iter()
+        .filter(|m| {
+            m.info
+                .confirmed_sub_barcode
+                .as_deref()
+                .is_some_and(|code| checked.identity_verified(code, &m.info.id))
+        })
+        .map(|m| m.info.id.clone())
+        .collect();
     let orders = upload::local(&state.db, &state.paths.media_original_dir).await?;
     let pending: BTreeSet<_> = store::orders(&state.db)
         .await?
@@ -287,6 +339,7 @@ pub async fn finish(state: &AppState, scanned: &BTreeSet<String>) -> AppResult<(
             .collect();
     let batch: Vec<_> = orders
         .into_iter()
+        .filter(|o| o.files.iter().all(|f| identity_ok.contains(&f.media_id)))
         .filter(|o| o.files.is_empty() || o.files.iter().any(|f| scanned.contains(&f.media_id)))
         .filter_map(|o| {
             o.pw_order_id.map(|pw| {
@@ -442,13 +495,17 @@ mod tests {
             choose(vec![candidate("A", &["MASON"], 0), candidate("B", &[], 60)])
                 .unwrap()
                 .pw_order_id,
-            "B"
+            "A"
         );
-        assert!(choose(vec![
-            candidate("A", &["MASON"], 60),
-            candidate("B", &[], 60)
-        ])
-        .is_none());
+        assert_eq!(
+            choose(vec![
+                candidate("A", &["MASON"], 60),
+                candidate("B", &[], 60)
+            ])
+            .unwrap()
+            .pw_order_id,
+            "A"
+        );
         assert_eq!(
             choose(vec![
                 candidate("A", &["MASON"], 0),
@@ -462,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn verified_points_win_even_when_the_weaker_order_has_text_or_a_better_local_rank() {
+    fn verified_identity_precedes_geometry_and_iteration_rank() {
         let mut weaker = candidate("A", &["MASON", "SMITH"], 12);
         weaker.rank = 1;
         let mut stronger = candidate("B", &[], 60);
@@ -471,9 +528,9 @@ mod tests {
             choose(vec![weaker.clone(), stronger.clone()])
                 .unwrap()
                 .pw_order_id,
-            "B"
+            "A"
         );
-        assert_eq!(choose(vec![stronger, weaker]).unwrap().pw_order_id, "B");
+        assert_eq!(choose(vec![stronger, weaker]).unwrap().pw_order_id, "A");
         assert!(choose(vec![
             candidate("A", &["MASON"], 0),
             candidate("B", &["SMITH"], 0)
@@ -668,11 +725,11 @@ mod tests {
         .unwrap()
         .into_iter()
         .collect();
-        assert_eq!(rows.len(), 12);
+        assert_eq!(rows.len(), 6);
         assert_eq!(rows["m0"], "A");
         assert_eq!(rows["m1"], "A");
         assert_eq!(rows["m11"], "B");
-        assert_eq!(rows.values().filter(|v| v.as_str() == "B").count(), 10);
+        assert_eq!(rows.values().filter(|v| v.as_str() == "B").count(), 4);
     }
     #[tokio::test]
     async fn every_media_chooses_its_best_order_across_the_complete_queue_and_album() {
@@ -703,9 +760,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-                store::save_artwork_text(&db, code, if code == "A" { "MASON" } else { "" })
-                    .await
-                    .unwrap();
+                store::save_artwork_text(&db, code, "MASON").await.unwrap();
             }
             for (index, (id, a, b)) in [
                 ("m1", 12, 60),
@@ -759,5 +814,94 @@ mod tests {
             assert_eq!(owners["unverified"], "A");
             assert!(!owners.contains_key("tie"));
         }
+    }
+    #[tokio::test]
+    async fn capacity_replaces_weaker_automatic_media_and_releases_invalid_ownership() {
+        let (_dir, db) = fixture().await;
+        let orders: Vec<_> = ["A", "A2"]
+            .into_iter()
+            .map(|code| store::NewOrder {
+                sub_barcode: code.into(),
+                pw_order_id: Some("PW".into()),
+                order_name: None,
+                product_type: None,
+                sku: None,
+                refs: vec![("design", format!("https://example.com/{code}.png"))],
+            })
+            .collect();
+        store::replace_orders(&db, &orders).await.unwrap();
+        for code in ["A", "A2"] {
+            store::save_ready(
+                &db,
+                &format!("https://example.com/{code}.png"),
+                code,
+                &[vec![1.0, 0.0]],
+            )
+            .await
+            .unwrap();
+        }
+        for n in 0..8 {
+            let id = format!("m{n}");
+            media(&db, &id, n).await;
+            if n >= 6 {
+                sqlx::query(
+                    "UPDATE telegram_media SET media_type='video',mime_type='video/mp4' WHERE id=?",
+                )
+                .bind(&id)
+                .execute(&db)
+                .await
+                .unwrap();
+            }
+            sqlx::query("INSERT INTO artwork_pair_scores(artwork_sha,media_id,model_version,matches,inliers,coverage) VALUES('A',?,?,?, ?,0.5)")
+                .bind(&id).bind(super::super::local_features::VERSION).bind(40+n).bind(30+n).execute(&db).await.unwrap();
+        }
+        store::confirm(&db, "m0", "A2", 1, None).await.unwrap();
+        assign(&db).await.unwrap();
+        let owners = || {
+            sqlx::query_scalar::<_, String>(
+                "SELECT media_id FROM artwork_confirmations ORDER BY media_id",
+            )
+        };
+        assert_eq!(
+            owners().fetch_all(&db).await.unwrap(),
+            ["m0", "m3", "m4", "m5", "m7"]
+        );
+        media(&db, "better", 100).await;
+        sqlx::query("INSERT INTO artwork_pair_scores(artwork_sha,media_id,model_version,matches,inliers,coverage) VALUES('A','better',?,100,90,0.5)")
+            .bind(super::super::local_features::VERSION).execute(&db).await.unwrap();
+        assign(&db).await.unwrap();
+        assert_eq!(
+            owners().fetch_all(&db).await.unwrap(),
+            ["better", "m0", "m4", "m5", "m7"]
+        );
+        // A newly discovered stronger order can reclaim an automatic file; invalidated evidence
+        // releases it instead of leaving the old automatic ownership pinned forever.
+        sqlx::query("DELETE FROM artwork_pair_scores WHERE media_id='better'")
+            .execute(&db)
+            .await
+            .unwrap();
+        assign(&db).await.unwrap();
+        assert!(!owners()
+            .fetch_all(&db)
+            .await
+            .unwrap()
+            .contains(&"better".into()));
+        assert!(owners()
+            .fetch_all(&db)
+            .await
+            .unwrap()
+            .contains(&"m0".into()));
+        // Explicitly confirming an automatic match pins it; it remains after its score disappears.
+        store::confirm(&db, "m5", "A", 1, None).await.unwrap();
+        sqlx::query("DELETE FROM artwork_pair_scores WHERE media_id='m5'")
+            .execute(&db)
+            .await
+            .unwrap();
+        assign(&db).await.unwrap();
+        assert!(owners()
+            .fetch_all(&db)
+            .await
+            .unwrap()
+            .contains(&"m5".into()));
     }
 }

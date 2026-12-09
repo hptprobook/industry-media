@@ -45,10 +45,10 @@ Lỗi mạng/tin không còn đọc được không được xem là like; FLOOD
 5. Đơn có ứng viên được đưa lên trước. Có thể lấy một đơn ở trạng thái bất kỳ bằng ô *Lấy một đơn theo mã*.
    Media tải về sau lượt quét được phân tích ở lượt tiếp theo.
 
-App dùng XFeat + LighterGlue trên CPU, không nạp hoặc chạy DINOv2. LighterGlue ghép các điểm trước bước kiểm tra hình học; giới hạn vẫn là 512px/192 điểm. Lượt đầu sau cập nhật cần lập cache mới;
+App dùng XFeat + LighterGlue trên CPU, không nạp hoặc chạy DINOv2. LighterGlue chỉ đề xuất điểm; app yêu cầu bộ ghép descriptor độc lập cũng xác nhận, chỉ kiểm tra hình học trên điểm chung và đo độ phủ bằng convex hull ở cả hai ảnh; giới hạn vẫn là 512px/192 điểm. Lượt đầu sau cập nhật cần lập cache mới;
 artwork thumbnail và OCR đã có được dùng lại khi có thể. Các lựa chọn xác nhận được giữ.
 Cache cũ không bị xoá. Model Windows và chất lượng trên đơn thật chưa được đo đầy đủ.
-Chi tiết thuật toán/cache: [ADR 0016](docs/adr/0016-lighterglue.md) (kế thừa [ADR 0012](docs/adr/0012-xfeat-only.md)).
+Chi tiết thuật toán/cache: [ADR 0017](docs/adr/0017-conservative-artwork-consensus.md), sửa quyết định [ADR 0016](docs/adr/0016-lighterglue.md).
 
 App tự lấy lại đơn chờ Media cùng lúc bắt đầu lượt kiểm tra like Telegram, nghỉ 2 phút giữa các lượt.
 Hai việc chạy song song: Telegram bị FLOOD_WAIT hoặc mất kết nối không chặn việc lấy đơn Industry.
@@ -222,3 +222,19 @@ Chức năng bổ sung yêu cầu1–10ảnh trong đúng một album và đơn 
 Ảnh đã có tên hash trên đơn sẽ được đối chiếu để tránh gửi lại. Khi đồng bộ CRM lỗi hoặc phản hồi upload chưa rõ, giữ ảnh và biên nhận trong album để thử lại. Ảnh được bổ sung chỉ dọn local sau khi xác nhận đồng bộ CRM, không like cả album; các ảnh chưa chọn vẫn giữ nguyên. Nếu mã đơn/server/file thay đổi sau bước tìm, app yêu cầu tìm lại trước khi gửi.
 
 Khi nhiều media cùng khớp nhiều đơn, từng media được chọn đích riêng; không gán toàn bộ album theo điểm của một ảnh. Điểm cao nhất bằng nhau giữa các mã đơn khác nhau thì giữ lại để xem thủ công. Gán tay/confirmation đã có và các lựa chọn “Nhầm” vẫn được giữ. Thứ tự gợi ý tại Media và Album dùng chung cách ưu tiên điểm này.
+
+### Giới hạn bộ media artwork
+
+Mỗi mã đơn (gộp các sub-barcode) được ghép tối đa **4 ảnh và 1 video**; vẫn cần ít nhất 1 ảnh + 1 video để upload/Pending Approval. Không áp dụng quota này cho luồng Đóng gói hoặc Upload bổ sung.
+
+Sau khi quét toàn bộ, app chấm lại các gán tự động chưa upload, ưu tiên nội dung chữ đã xác minh đầy đủ, sau đó đến số điểm hình học hợp lệ. Mỗi file chọn đơn có điểm cao nhất, điểm bằng nhau giữa các đơn được giữ lại để kiểm tra. Trong cùng đơn chọn tối đa 4 ảnh/1 video có điểm cao nhất; media tự gán yếu/sai có thể bị thay, nhưng file gốc vẫn ở album. Không đẩy file dư sang đơn có điểm thấp hơn chỉ để lấp chỗ. Đây là mức trần: không ghép media không đủ bằng chứng để lấy đủ 4 ảnh.
+
+Lựa chọn thủ công và file đã upload/duyệt được giữ. Khi bạn chọn thủ công, app có thể nhường chỗ từ file tự gán chưa upload; nếu bộ thủ công đã đủ, cần bỏ gán file sai trước. Dữ liệu cũ vượt giới hạn không được tự upload nguyên bộ: bỏ chọn file dư.
+
+Artwork có chữ cá nhân hóa phải khớp đủ nội dung chữ đã đọc của một mẫu; điểm hình học không được bù cho tên sai. Các mẫu trên sheet nhiều thiết kế được OCR riêng. Không dùng khoảng cách sửa1–2ký tự của tên làm bằng chứng xác nhận; nội dung thiếu/khác/đọc chưa rõ được giữ lại để kiểm tra. Không lấy đủ4ảnh bằng cách thêm media chưa đủ bằng chứng. Một lựa chọn thủ công vẫn giữ gán, nhưng tự upload cả bộ sẽ đợi xác minh chữ đầy đủ.
+
+Với cụm giá treo gắn tường nhận diện được, app tách mặt biển và loại giá treo khỏi đặc trưng của artwork, ảnh và frame video; ảnh gốc vẫn dùng để xem. Không giữ một view giá treo làm bằng chứng dự phòng. Nhận ra giá nhưng chưa tách chắc mặt biển thì không chấm điểm hình học từ view đó. Cache đặc trưng mới sẽ được tính lại khi quét.
+
+Ảnh chụp chung nhiều mẫu hợp lệ trong cùng artwork cũng được chấp nhận khi đọc được các nội dung hoàn chỉnh, tách biệt. Không xem khác tên giữa các mẫu đã có trong artwork là sai. Nội dung bị tráo tên hoặc trộn giữa các mẫu vẫn không được xác minh.
+
+Ưu tiên chữ chỉ áp dụng cho nội dung phân biệt được sản phẩm. Các từ chung như family/home/welcome hoặc khẩu hiệu chung không tự xác nhận ảnh; cần thêm bằng chứng hình học. Tên xếp dọc đọc thành P–H–A–M được ghép lại trước khi đối chiếu; chữ đơn đọc được cũng không bị bỏ mất. Tên đọc chưa đủ thì giữ kiểm tra thủ công.
