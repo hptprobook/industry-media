@@ -60,6 +60,7 @@ mod tests {
             rejected: Vec::new(),
         };
         Matching {
+            rechecks: Default::default(),
             orders: vec![OrderArtwork {
                 order: OrderRef {
                     sub_barcode: "order".into(),
@@ -90,6 +91,48 @@ mod tests {
                 )]),
             },
         }
+    }
+
+    #[test]
+    fn cooper_recheck_restores_strong_pair_but_does_not_waive_changed_name_or_geometry() {
+        let mut m = fixture(vec!["Cooper".into()]);
+        m.media[0].text = "loopes".into();
+        m.media[1].text = String::new();
+        m.orders[0].pictures[0].variants = Some(vec!["Coopers".into()]);
+        m.detail.pairs.insert(
+            detail_cache::key("sha", "look-alike"),
+            Evidence {
+                matches: 108,
+                inliers: 103,
+                coverage: 0.234,
+            },
+        );
+        assert!(m.ranked(&m.orders[0]).is_empty());
+        let picture = &m.orders[0].pictures[0];
+        m.rechecks = super::super::identity_recheck::Rechecks::fixture(
+            "sha",
+            "look-alike",
+            super::super::identity_recheck::digest(
+                &picture.raw_text,
+                picture.variants.as_deref(),
+                &m.media[0].text,
+            ),
+            vec!["cooper".into()],
+        );
+        assert_eq!(m.ranked(&m.orders[0])[0].detail_matches, Some(103));
+        assert!(m.identity_verified("order", "look-alike"));
+        assert!(!m.identity_verified("order", "detail"));
+        m.media[0].text = "Carter".into();
+        assert!(m.ranked(&m.orders[0]).is_empty());
+        assert!(!m.identity_verified("order", "look-alike"));
+        m.media[0].text = "loopes".into();
+        m.detail
+            .pairs
+            .get_mut(&detail_cache::key("sha", "look-alike"))
+            .unwrap()
+            .inliers = 17;
+        assert!(m.ranked(&m.orders[0]).is_empty());
+        assert!(!m.identity_verified("order", "look-alike"));
     }
 
     #[test]
@@ -302,6 +345,7 @@ impl OrderArtwork {
 }
 
 pub struct Matching {
+    rechecks: super::identity_recheck::Rechecks,
     detail: super::detail_cache::Scores,
     /// In the order of `store::orders`.
     pub orders: Vec<OrderArtwork>,
@@ -346,6 +390,7 @@ impl Matching {
         let media = store::media_vectors(db).await?;
         let texts = media.iter().map(|m| Haystack::new(&m.text)).collect();
         Ok(Self {
+            rechecks: super::identity_recheck::load(db).await?,
             detail: super::detail_cache::load(db).await?,
             orders,
             media,
@@ -374,6 +419,25 @@ impl Matching {
         }
     }
 
+    fn identity_words(&self, picture: &Picture, media: &MediaVectors) -> Option<Vec<String>> {
+        picture.identity_words(&media.text).or_else(|| {
+            let evidence = *self
+                .detail
+                .pairs
+                .get(&super::detail_cache::key(&picture.sha, &media.info.id))?;
+            self.rechecks.get(
+                &picture.sha,
+                &media.info.id,
+                &super::identity_recheck::digest(
+                    &picture.raw_text,
+                    picture.variants.as_deref(),
+                    &media.text,
+                ),
+                evidence,
+            )
+        })
+    }
+
     /// Names/lettering must be verified independently, including for a previously confirmed file
     /// before automatic upload. Keeping manual ownership does not waive this upload requirement.
     pub fn identity_verified(&self, sub_barcode: &str, media_id: &str) -> bool {
@@ -388,7 +452,7 @@ impl Matching {
             return false;
         };
         order.pictures.iter().any(|picture| {
-            picture.identity_words(&media.text).is_some_and(|words| {
+            self.identity_words(picture, media).is_some_and(|words| {
                 words.is_empty()
                     || super::personalization::distinctive(&words)
                     || self
@@ -407,7 +471,7 @@ impl Matching {
             let mut best = None;
             let mut matched_words = Vec::new();
             for picture in &order.pictures {
-                let Some(words) = picture.identity_words(&item.media.text) else {
+                let Some(words) = self.identity_words(picture, item.media) else {
                     continue;
                 };
                 if super::personalization::distinctive(&words)

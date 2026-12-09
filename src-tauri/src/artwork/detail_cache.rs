@@ -274,7 +274,11 @@ async fn index_some(
         // OCR settles only its own media. Keep the full geometry budget for the other media.
         for candidate in ranked
             .into_iter()
-            .filter(|r| exhaustive || r.words.is_empty())
+            .filter(|r| {
+                exhaustive
+                    || r.words.is_empty()
+                    || !matching.identity_verified(&order.order.sub_barcode, &r.media.info.id)
+            })
             .take(if exhaustive { usize::MAX } else { SHORTLIST })
         {
             let id = &candidate.media.info.id;

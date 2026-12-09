@@ -719,6 +719,17 @@ impl ArtworkSyncHandler {
             // Optional evidence must not hide baseline matches or fail the entire sync.
             tracing::warn!(%error, "detail matching unavailable; baseline retained");
         }
+        // Bounded exact OCR recovery runs after geometric evidence is available, before assignment.
+        if let Err(error) = super::identity_recheck::index(
+            &self.db,
+            &self.cache_dir,
+            &self.media_dir,
+            self.reader.as_ref(),
+        )
+        .await
+        {
+            tracing::warn!(%error, "identity reread unavailable; unverified pairs retained for review");
+        }
         Ok(())
     }
 }

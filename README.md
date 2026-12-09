@@ -238,3 +238,6 @@ Với cụm giá treo gắn tường nhận diện được, app tách mặt bi�
 Ảnh chụp chung nhiều mẫu hợp lệ trong cùng artwork cũng được chấp nhận khi đọc được các nội dung hoàn chỉnh, tách biệt. Không xem khác tên giữa các mẫu đã có trong artwork là sai. Nội dung bị tráo tên hoặc trộn giữa các mẫu vẫn không được xác minh.
 
 Ưu tiên chữ chỉ áp dụng cho nội dung phân biệt được sản phẩm. Các từ chung như family/home/welcome hoặc khẩu hiệu chung không tự xác nhận ảnh; cần thêm bằng chứng hình học. Tên xếp dọc đọc thành P–H–A–M được ghép lại trước khi đối chiếu; chữ đơn đọc được cũng không bị bỏ mất. Tên đọc chưa đủ thì giữ kiểm tra thủ công.
+
+
+Khi hình học mạnh (ít nhất 40 inlier, tỷ lệ đồng thuận 65%, phủ 15%) nhưng OCR loại cặp, app đọc lại sát từng dòng chữ ở tối đa 5 view. Với sheet một thiết kế, OCR gốc của artwork phải được một lần đọc mới xác nhận; ảnh thành phẩm cần ít nhất hai lần đọc trùng đủ chữ, video cần đa số frame (tối thiểu hai frame) xác nhận. Không dùng edit-distance để tự sửa tên. Kết quả chỉ áp dụng cho đúng cặp artwork/media, được cache và mất hiệu lực khi OCR hoặc phiên bản model/reader đổi; không sửa OCR gốc hay tự lấy media cùng album. Sheet nhiều mẫu giữ luồng xác minh từng mẫu hiện có.
