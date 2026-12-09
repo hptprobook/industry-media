@@ -9,6 +9,7 @@ export const STATUS_LABELS: Record<DownloadStatus, string> = {
 };
 
 const ERRORS: Record<string, string> = {
+  PACKAGING_PHOTOS_ONLY: "Group đóng gói chỉ tải ảnh",
   MEDIA_PROTECTED: "Nội dung bị chặn lưu hoặc tự hủy",
   MEDIA_LIKED: "Đã có người like, không tải",
   MEDIA_TYPE: "Định dạng không hỗ trợ",

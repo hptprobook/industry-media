@@ -31,6 +31,8 @@ use crate::telegram::like::LikeReport;
 use crate::telegram::media_policy::{extension_for, signature_matches, SIGNATURE_LEN};
 
 pub mod cleanup;
+pub mod packaging;
+pub mod supplement;
 #[cfg(test)]
 mod tests;
 
@@ -54,7 +56,7 @@ pub enum Verdict {
     Done,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FilePlan {
     pub media_id: String,
@@ -85,7 +87,7 @@ impl FilePlan {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrderPlan {
     pub key: String,
@@ -99,6 +101,9 @@ pub struct OrderPlan {
     pub to_remove: usize,
     #[serde(skip)]
     remove: Vec<MediaCapture>,
+    /// Remote files that survive this upload (old QC media never count toward the new set).
+    #[serde(skip)]
+    retained: Vec<MediaCapture>,
     /// Ids written down by an earlier upload that did not finish removing.
     #[serde(skip)]
     stale: Vec<String>,
@@ -117,6 +122,59 @@ impl OrderPlan {
     pub(crate) fn internal_id(&self) -> Option<&str> {
         self.order_id.as_deref()
     }
+}
+
+#[derive(Default)]
+struct MediaKinds {
+    image: bool,
+    video: bool,
+}
+
+impl MediaKinds {
+    fn add(&mut self, mime: &str) {
+        let mime = mime
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        self.image |= mime.starts_with("image/");
+        self.video |= mime.starts_with("video/");
+    }
+
+    fn problem(&self) -> Option<String> {
+        let missing = match (self.image, self.video) {
+            (true, true) => return None,
+            (true, false) => "Thiếu video",
+            (false, true) => "Thiếu ảnh",
+            (false, false) => "Thiếu ảnh và video",
+        };
+        Some(format!(
+            "{missing}: mỗi đơn cần ít nhất 1 ảnh và 1 video để upload và gửi Pending Approval"
+        ))
+    }
+}
+
+/// Count only server files that remain and valid files actually selected, not unrelated local
+/// assignments or old QC captures that are about to be deleted. Unknown remote MIME proves neither.
+fn media_requirement(order: &OrderPlan, chosen: Option<&[String]>) -> Option<String> {
+    let mut kinds = MediaKinds::default();
+    for media in &order.retained {
+        if let Some(mime) = &media.mime_type {
+            kinds.add(mime);
+        }
+    }
+    for file in &order.files {
+        if chosen.is_none_or(|ids| ids.contains(&file.media_id))
+            && matches!(
+                file.verdict,
+                Verdict::Upload | Verdict::Review | Verdict::Done
+            )
+        {
+            kinds.add(&file.mime_type);
+        }
+    }
+    kinds.problem()
 }
 
 #[derive(Debug, Serialize)]
@@ -220,7 +278,7 @@ pub async fn order_media(db: &SqlitePool, pw_order_id: &str) -> AppResult<OrderM
     let assigned = sqlx::query_as(
         "SELECT m.id AS media_id, m.mime_type
          FROM artwork_confirmations a JOIN telegram_media m ON m.id = a.media_id
-         WHERE a.pw_order_id = ?1 AND m.download_status = 'completed'
+         WHERE a.pw_order_id = ?1 AND m.download_status = 'completed' AND NOT EXISTS(SELECT 1 FROM supplement_media s WHERE s.media_id=m.id)
          ORDER BY m.message_date, m.message_id",
     )
     .bind(pw_order_id)
@@ -229,6 +287,7 @@ pub async fn order_media(db: &SqlitePool, pw_order_id: &str) -> AppResult<OrderM
     let siblings = sqlx::query_as(
         "SELECT m.id AS media_id, m.mime_type FROM telegram_media m
          WHERE m.download_status = 'completed' AND m.local_file_path IS NOT NULL
+           AND NOT EXISTS(SELECT 1 FROM supplement_media s WHERE s.media_id=m.id)
            AND NOT EXISTS (SELECT 1 FROM artwork_confirmations a WHERE a.media_id = m.id)
            AND EXISTS (
              SELECT 1 FROM artwork_confirmations a JOIN telegram_media o ON o.id = a.media_id
@@ -249,6 +308,7 @@ pub async fn local(db: &SqlitePool, media_dir: &Path) -> AppResult<Vec<OrderPlan
          FROM artwork_confirmations a
          JOIN telegram_media m ON m.id = a.media_id
          WHERE a.sub_barcode IS NOT NULL AND m.download_status = 'completed'
+           AND EXISTS(SELECT 1 FROM telegram_chats c WHERE c.account_id=m.account_id AND c.chat_id=m.chat_id AND c.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results p WHERE p.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id)
          ORDER BY COALESCE(a.pw_order_id, a.sub_barcode), m.message_date, m.message_id",
     )
     .fetch_all(db)
@@ -280,6 +340,7 @@ pub async fn local(db: &SqlitePool, media_dir: &Path) -> AppResult<Vec<OrderPlan
                 qc_error: false,
                 to_remove: 0,
                 remove: Vec::new(),
+                retained: Vec::new(),
                 stale: Vec::new(),
             }),
         }
@@ -387,6 +448,9 @@ pub async fn check_remote(
 
     mark_copies(&mut orders);
     for order in &mut orders {
+        if order.problem.is_none() {
+            order.problem = media_requirement(order, None);
+        }
         if let Some(problem) = &order.problem {
             for file in &mut order.files {
                 file.mark(Verdict::Blocked, problem.clone());
@@ -496,11 +560,12 @@ impl Lookup<'_> {
         for media in &mut order.remove {
             media.pw_order_id.get_or_insert_with(|| pw.clone());
         }
+        order.retained = existing;
         for file in &mut order.files {
             let name = file.upload_name();
-            if name.is_some() && existing.iter().any(|m| m.file_name == name) {
+            if name.is_some() && order.retained.iter().any(|m| m.file_name == name) {
                 file.mark(Verdict::Done, "Đã upload lên đơn này");
-            } else if file.size.is_some() && existing.iter().any(|m| m.size == file.size) {
+            } else if file.size.is_some() && order.retained.iter().any(|m| m.size == file.size) {
                 // Industry keeps no checksum: an equal size is the only trace of a web upload.
                 file.mark(
                     Verdict::Review,
@@ -584,12 +649,65 @@ pub async fn upload_order(
     order: OrderPlan,
     chosen: &[String],
 ) -> IndustryResult<Outcome> {
+    upload_selected(db, client, token, order, chosen, true).await
+}
+
+/// Automatic batches never accept a duplicate that requires a human decision.
+pub async fn upload_automatic_order(
+    db: &SqlitePool,
+    client: &dyn IndustryClient,
+    token: &AccessToken,
+    order: OrderPlan,
+    chosen: &[String],
+) -> IndustryResult<Outcome> {
+    upload_selected(db, client, token, order, chosen, false).await
+}
+
+async fn upload_selected(
+    db: &SqlitePool,
+    client: &dyn IndustryClient,
+    token: &AccessToken,
+    order: OrderPlan,
+    chosen: &[String],
+    allow_review: bool,
+) -> IndustryResult<Outcome> {
     let mut run = check_remote(client, token, vec![order]).await?;
     let mut outcome = Outcome::default();
     let Some(order) = run.orders.pop() else {
         return Ok(outcome);
     };
     outcome.order_id = order.order_id.clone();
+    // Check the exact selection, before uploading, reopening QC or deleting any old file.
+    if let Some(reason) = media_requirement(&order, Some(chosen)) {
+        let reason = order.problem.clone().unwrap_or(reason);
+        outcome.failed = chosen
+            .iter()
+            .map(|id| Failure {
+                media_id: id.clone(),
+                reason: reason.clone(),
+            })
+            .collect();
+        return Ok(outcome);
+    }
+    if !allow_review
+        && (order.problem.is_some()
+            || chosen.iter().any(|id| {
+                !order.files.iter().any(|f| {
+                    &f.media_id == id && matches!(f.verdict, Verdict::Upload | Verdict::Done)
+                })
+            }))
+    {
+        outcome.failed = chosen
+            .iter()
+            .map(|id| Failure {
+                media_id: id.clone(),
+                reason: order.problem.clone().unwrap_or_else(|| {
+                    "Đợt tự động giữ lại đơn có file bị chặn hoặc cần xem lại".into()
+                }),
+            })
+            .collect();
+        return Ok(outcome);
+    }
     let mut stopped = false;
     if order.qc_error || !order.stale.is_empty() {
         // Nothing is removed unless every chosen file can be sent afterwards.
@@ -704,17 +822,15 @@ pub async fn upload_order(
     }
     if !outcome.uploaded.is_empty() && outcome.failed.is_empty() {
         // The files are in whatever happens here, so a failure is reported beside them.
-        outcome.approval = Some(
-            match approve(client, token, order.order_id.as_deref()).await {
-                Ok(approval) => approval,
-                Err(error) => Approval {
-                    state: ApprovalState::Failed,
-                    reason: Some(error.to_string()),
-                    on_industry: Vec::new(),
-                    like: None,
-                },
+        outcome.approval = Some(match approve(client, token, &order).await {
+            Ok(approval) => approval,
+            Err(error) => Approval {
+                state: ApprovalState::Failed,
+                reason: Some(error.to_string()),
+                on_industry: Vec::new(),
+                like: None,
             },
-        );
+        });
         if let Some(approval) = &mut outcome.approval {
             approval.on_industry = already_there(&order)
                 .chain(outcome.uploaded.iter().cloned())
@@ -741,7 +857,7 @@ pub async fn resend_approval(
         .ok_or_else(|| {
             IndustryError::InvalidInput("Đơn chưa có file nào được upload từ app".into())
         })?;
-    let mut approval = approve(client, token, order.order_id.as_deref()).await?;
+    let mut approval = approve(client, token, &order).await?;
     approval.on_industry = already_there(order).collect();
     Ok(approval)
 }
@@ -749,11 +865,28 @@ pub async fn resend_approval(
 async fn approve(
     client: &dyn IndustryClient,
     token: &AccessToken,
-    order_id: Option<&str>,
+    order: &OrderPlan,
 ) -> IndustryResult<Approval> {
-    let Some(id) = order_id else {
+    let Some(id) = order.order_id.as_deref() else {
         return Err(IndustryError::Decode);
     };
+    // Uploaded responses alone do not prove the pair still exists. Re-read the order's media.
+    let mut actual = order.clone();
+    actual.files.clear();
+    actual.problem = None;
+    Lookup { client, token }.order(&mut actual).await?;
+    if let Some(reason) = actual
+        .problem
+        .clone()
+        .or_else(|| media_requirement(&actual, Some(&[])))
+    {
+        return Err(IndustryError::InvalidInput(reason));
+    }
+    if actual.qc_error || !actual.remove.is_empty() {
+        return Err(IndustryError::InvalidInput(
+            "Đơn cần thay media QC; chưa gửi Pending Approval".into(),
+        ));
+    }
     let result = client.complete_media(token, &[id.to_owned()]).await?;
     let has = |ids: &[String]| ids.iter().any(|i| i == id);
     let state = if has(&result.completed_order_ids) {

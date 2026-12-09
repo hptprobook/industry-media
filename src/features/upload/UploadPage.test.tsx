@@ -16,11 +16,11 @@ vi.mock("../../services/backend", async (orig) => {
   return { ...actual, backend: mocks };
 });
 
-import { UploadPage } from "./UploadPage";
+import { OrderCard, UploadPage } from "./UploadPage";
 
-const file = (mediaId: string, verdict: string, reasons: string[] = []) => ({
+const file = (mediaId: string, verdict: string, reasons: string[] = [], mimeType = "image/jpeg") => ({
   mediaId,
-  mimeType: "image/jpeg",
+  mimeType,
   size: 10,
   verdict,
   reasons,
@@ -41,7 +41,7 @@ describe("UploadPage", () => {
           toRemove: 2,
           files: [
             file("a", "upload"),
-            file("b", "review", ["Có thể đã upload"]),
+            file("b", "review", ["Có thể đã upload"], "video/mp4"),
           ],
         },
         {
@@ -110,6 +110,19 @@ describe("UploadPage", () => {
       await screen.findByText("Không còn file được gán đơn đang chờ upload."),
     ).toBeTruthy();
     expect(screen.queryByText("Đơn 4250432992")).toBeNull();
+  });
+
+  it("disables approval retry when the server reports a missing image/video pair", () => {
+    const approve = vi.fn();
+    render(<AppProviders client={new QueryClient()}>
+      <OrderCard order={{
+        key: "PW-HELD", pwOrderId: "PW-HELD", status: "media", existing: 1,
+        problem: "Thiếu video: mỗi đơn cần ít nhất 1 ảnh và 1 video", qcError: false,
+        toRemove: 0, files: [],
+      }} busy={false} onUpload={vi.fn()} onApprove={approve} />
+    </AppProviders>);
+    expect(screen.getByRole("button", { name: "Gửi lại Pending Approval" }).hasAttribute("disabled")).toBe(true);
+    expect(approve).not.toHaveBeenCalled();
   });
 
   it("keeps approval retry available after local media has been removed", async () => {

@@ -554,3 +554,19 @@ async fn qc_error_queue_finish_and_delete_shapes() {
     // A failed delete is not retried.
     assert!(client.delete_media(&token(), &capture).await.is_err());
 }
+
+#[tokio::test]
+async fn sync_media_uses_preserving_endpoint_and_does_not_retry_put() {
+    let s = MockServer::start().await;
+    let id = "65f0a1b2c3d4e5f6a7b8c9d0";
+    Mock::given(method("PUT"))
+        .and(path("/api/v1/media/sync-crm"))
+        .and(body_json(serde_json::json!({"orderIds":[id]})))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let c = client(&s).await;
+    assert!(c.sync_media(&token(), &[id.into()]).await.is_err());
+    assert!(c.sync_media(&token(), &["bad".into()]).await.is_err());
+}

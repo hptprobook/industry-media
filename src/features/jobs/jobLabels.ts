@@ -1,16 +1,14 @@
 import type { Job, JobCategory, JobState } from "../../types/api";
 import { mediaError } from "../telegram/mediaLabels";
-import { SCAN_ERRORS } from "../recognition/scanLabels";
 import { ARTWORK_ERRORS } from "../artwork/artworkLabels";
 
 export const CATEGORY_LABELS: Record<JobCategory, string> = {
   telegram_sync: "Đồng bộ Telegram",
   download: "Tải media",
-  recognition: "Nhận diện",
   artwork_index: "Media",
   image_processing: "Xử lý ảnh",
   video_processing: "Xử lý video",
-  upload: "Upload",
+  upload: "Ảnh đóng gói",
   cleanup: "Dọn dẹp",
 };
 
@@ -27,9 +25,10 @@ const JOB_ERRORS: Record<string, string> = {
   JOB_INTERRUPTED: "Bị gián đoạn, sẽ chạy lại",
   JOB_SHUTDOWN: "Tạm dừng do đóng ứng dụng",
   JOB_PAYLOAD: "Dữ liệu job không hợp lệ",
+  PACKAGING_DOWNLOAD_PENDING: "Chờ tải xong ảnh đóng gói",
+  PACKAGING_NEW_PHOTOS: "Có ảnh mới, quét tiếp trước khi upload",
   CLEANUP_IO: "Không dọn được file tạm",
   TG_NOT_LOGGED_IN: "Chưa đăng nhập Telegram",
-  ...SCAN_ERRORS,
   ...ARTWORK_ERRORS,
 };
 

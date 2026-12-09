@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { App, Button, Card, Flex, Input, InputNumber, Modal, Switch, Table, Tag, Typography } from "antd";
+import { App, Button, Card, Flex, Input, InputNumber, Modal, Select, Switch, Table, Tag, Typography } from "antd";
 import { HistoryOutlined, ReloadOutlined } from "@ant-design/icons";
 import { QueryError } from "../../components/QueryError";
-import { useSetChatMonitored, useSyncHistory, useTelegramChats, useTelegramMonitorStatus } from "../../hooks/queries";
+import { useSetChatMonitored, useSetChatWorkflow, useSyncHistory, useTelegramChats, useTelegramMonitorStatus } from "../../hooks/queries";
 import { toBackendError } from "../../services/backend";
 import type { TelegramChat } from "../../types/api";
 import { mediaError } from "./mediaLabels";
@@ -20,6 +20,7 @@ export function ChatsCard() {
   const monitor = useTelegramMonitorStatus();
   const setMonitored = useSetChatMonitored();
   const syncHistory = useSyncHistory();
+  const workflow = useSetChatWorkflow();
   const [search, setSearch] = useState("");
   const [historyOf, setHistoryOf] = useState<TelegramChat | null>(null);
   const [count, setCount] = useState(100);
@@ -99,6 +100,17 @@ export function ChatsCard() {
                     onChange={(v) => toggle(c, v)}
                   />
                 ),
+            },
+            {
+              title: "Xử lý ảnh",
+              render: (_, c) => <Select
+                aria-label={`Xử lý ảnh ${c.title}`}
+                value={c.workflow ?? "media"}
+                style={{ width: 160 }}
+                disabled={!c.monitored || workflow.isPending}
+                options={[{ value: "media", label: "Media / artwork" }, { value: "packaging", label: "Ảnh đóng gói" }]}
+                onChange={(value: "media" | "packaging") => workflow.mutateAsync({ chatId: c.chatId, workflow: value }).catch(fail)}
+              />,
             },
             {
               title: "Lịch sử",

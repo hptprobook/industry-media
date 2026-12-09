@@ -1,4 +1,12 @@
 const LABELS: Record<string, string> = {
+  "industry.supplement_uploaded": "Bổ sung ảnh vào đơn và đồng bộ CRM",
+  "packaging.uploaded": "Upload ảnh đóng gói theo mã đơn",
+  "packaging.manual_upload": "Upload thủ công album đóng gói",
+  "telegram.workflow_changed": "Đổi loại xử lý group Telegram",
+  "automation.assigned": "Tự động gán media vào đơn",
+  "automation.scan_completed": "Đã quét toàn bộ, chốt đợt upload",
+  "automation.upload_failed": "Upload tự động cần xử lý",
+  "automation.finished": "Hoàn tất đợt tự động",
   "app.started": "Khởi động ứng dụng",
   "config.updated": "Cập nhật cấu hình",
   "secure_storage.checked": "Kiểm tra kho bảo mật",

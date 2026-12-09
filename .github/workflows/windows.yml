@@ -37,6 +37,8 @@ jobs:
         with:
           workspaces: src-tauri
       - run: pnpm install --frozen-lockfile
+      - name: Fetch OCR models
+        run: node scripts/fetch-ocr-models.mjs
       - name: Verify bundled Windows OCR
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked artwork::ocr::portable --lib
       - name: Fetch FFmpeg
@@ -66,6 +68,9 @@ jobs:
           foreach ($tool in 'ffmpeg', 'ffprobe') {
             & "$env:LOCALAPPDATA\Industry Media\ffmpeg\$tool.exe" -version
             if ($LASTEXITCODE -ne 0) { throw "installed $tool does not run" }
+          }
+          foreach ($file in 'det.onnx', 'rec.onnx', 'dict.txt') {
+            if (-not (Test-Path "$env:LOCALAPPDATA\Industry Media\resources\ppocr\$file")) { throw "OCR $file was not installed" }
           }
       - uses: actions/upload-artifact@v7
         with:

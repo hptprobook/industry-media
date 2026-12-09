@@ -247,6 +247,18 @@ pub struct UploadBatchResult {
     pub failed: Vec<UploadFailure>,
 }
 
+/// `PUT /media/sync-crm` → `data`; explicitly preserves CRM approval status.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncMediaResult {
+    #[serde(default)]
+    pub synced_order_ids: Vec<String>,
+    #[serde(default)]
+    pub skipped_order_ids: Vec<String>,
+    #[serde(default)]
+    pub failed_order_ids: Vec<String>,
+}
+
 /// `PUT /media/complete` → `data`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]

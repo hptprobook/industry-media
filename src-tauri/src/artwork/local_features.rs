@@ -6,12 +6,13 @@ use imageproc::geometric_transformations::Projection;
 use rten::{Model, ValueView};
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: &str = "xfeat-only-v2-512px-192pts-top3-ransac1";
+pub const VERSION: &str = "xfeat-lg-v5-coloured-parts-512px-192pts-fixed6-conf01-viewtop3-ransac1";
 pub const SHORTLIST: usize = 20;
 const POINTS: usize = 192;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Features {
+    pub image_size: [u32; 2],
     pub points: Vec<[f32; 2]>,
     pub descriptors: Vec<Vec<f32>>,
 }
@@ -32,7 +33,8 @@ impl Features {
         vector
     }
     pub fn valid(&self) -> bool {
-        self.points.len() == self.descriptors.len()
+        self.image_size.iter().all(|s| *s > 0)
+            && self.points.len() == self.descriptors.len()
             && self.points.len() <= POINTS
             && self
                 .points
@@ -84,6 +86,7 @@ impl Extractor {
                 return Err("XFEAT_SHAPE".into());
             }
             let mut features = Features {
+                image_size: [image.width(), image.height()],
                 points: Vec::new(),
                 descriptors: Vec::new(),
             };
@@ -134,76 +137,70 @@ impl Evidence {
 /// Left, top, right, bottom of the agreeing points in the second picture, as fractions of it.
 pub type Region = [f32; 4];
 
-/// Mutual nearest neighbours with an ambiguity check reject repeated motifs before RANSAC.
-pub fn compare(a: &Features, b: &Features) -> Evidence {
-    locate(a, b).0
+/// Learned mutual correspondences are still subject to the unchanged geometry gates.
+pub fn compare(a: &Features, b: &Features) -> Result<Evidence, String> {
+    Ok(locate(a, b)?.0)
 }
 
-fn locate(a: &Features, b: &Features) -> (Evidence, Region) {
-    if !a.valid() || !b.valid() || a.descriptors.len() < 4 || b.descriptors.len() < 4 {
-        return Default::default();
-    }
-    let mut forward = Vec::new();
-    let mut reverse = vec![(0usize, f32::NEG_INFINITY); b.descriptors.len()];
-    for (i, da) in a.descriptors.iter().enumerate() {
-        let (mut best, mut second, mut at) = (f32::NEG_INFINITY, f32::NEG_INFINITY, 0);
-        for (j, db) in b.descriptors.iter().enumerate() {
-            let score: f32 = da.iter().zip(db).map(|(x, y)| x * y).sum();
-            if score > best {
-                second = best;
-                best = score;
-                at = j;
-            } else if score > second {
-                second = score;
-            }
-            if score > reverse[j].1 {
-                reverse[j] = (i, score);
-            }
-        }
-        if best >= 0.78 && (1.0 - best) < 0.8 * (1.0 - second) {
-            forward.push((i, at));
-        }
-    }
-    let pairs: Vec<_> = forward
+fn locate(a: &Features, b: &Features) -> Result<(Evidence, Region, Region), String> {
+    let pairs: Vec<_> = super::lighterglue::match_indices(a, b)?
         .into_iter()
-        .filter(|&(i, j)| reverse[j].0 == i)
         .map(|(i, j)| (a.points[i], b.points[j]))
         .collect();
-    geometric(&pairs)
+    Ok(geometric_regions(&pairs))
 }
 
-/// Bound video geometry work: shortlist the three most similar view pairs from XFeat's own
-/// summaries, then verify their local correspondences. All decoded frames remain searchable.
-pub fn compare_views(a: &[Features], b: &[Features]) -> Evidence {
-    let summaries_a: Vec<_> = a.iter().map(Features::summary).collect();
+/// Each artwork view keeps its own budget of three photo/video frames. Extra sheet panels must
+/// never push a previously verified original/cutout pair out of a global top-three shortlist.
+pub fn compare_views(a: &[Features], b: &[Features]) -> Result<Evidence, String> {
+    compare_views_with(a, b, compare)
+}
+
+fn compare_views_with(
+    a: &[Features],
+    b: &[Features],
+    mut compare: impl FnMut(&Features, &Features) -> Result<Evidence, String>,
+) -> Result<Evidence, String> {
     let summaries_b: Vec<_> = b.iter().map(Features::summary).collect();
-    let mut pairs: Vec<_> = summaries_a
-        .iter()
-        .enumerate()
-        .flat_map(|(i, x)| {
-            summaries_b
-                .iter()
-                .enumerate()
-                .map(move |(j, y)| (i, j, x.iter().zip(y).map(|(x, y)| x * y).sum::<f32>()))
-        })
-        .collect();
-    pairs.sort_by(|a, b| b.2.total_cmp(&a.2));
-    pairs
-        .into_iter()
-        .take(3)
-        .map(|(i, j, _)| compare(&a[i], &b[j]))
-        .max_by_key(|e| (e.verified(), e.inliers))
-        .unwrap_or_default()
+    let mut best = Evidence::default();
+    for artwork in a {
+        let summary = artwork.summary();
+        let mut frames: Vec<_> = summaries_b
+            .iter()
+            .enumerate()
+            .map(|(j, frame)| {
+                (
+                    j,
+                    summary.iter().zip(frame).map(|(x, y)| x * y).sum::<f32>(),
+                )
+            })
+            .collect();
+        frames.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (j, _) in frames.into_iter().take(3) {
+            let evidence = compare(artwork, &b[j])?;
+            if (evidence.verified(), evidence.inliers) > (best.verified(), best.inliers) {
+                best = evidence;
+            }
+        }
+    }
+    Ok(best)
 }
 
+#[cfg(test)]
 fn geometric(pairs: &[([f32; 2], [f32; 2])]) -> (Evidence, Region) {
+    let (e, _, region) = geometric_regions(pairs);
+    (e, region)
+}
+
+fn geometric_regions(pairs: &[([f32; 2], [f32; 2])]) -> (Evidence, Region, Region) {
     let mut result = Evidence {
         matches: pairs.len(),
         ..Evidence::default()
     };
     let mut region = Region::default();
+    let mut artwork_region = Region::default();
     if pairs.len() < 4 {
-        return (result, region);
+        return (result, artwork_region, region);
     }
     let mut seed = 0x1abc1234_u64;
     for _ in 0..128 {
@@ -253,6 +250,14 @@ fn geometric(pairs: &[([f32; 2], [f32; 2])]) -> (Evidence, Region) {
             result.inliers = kept.len();
             result.coverage =
                 (bounds(0, false) * bounds(1, false)).min(bounds(0, true) * bounds(1, true));
+            artwork_region = kept.iter().fold([1.0, 1.0, 0.0, 0.0], |r: Region, (a, _)| {
+                [
+                    r[0].min(a[0]),
+                    r[1].min(a[1]),
+                    r[2].max(a[0]),
+                    r[3].max(a[1]),
+                ]
+            });
             region = kept.iter().fold([1.0, 1.0, 0.0, 0.0], |r: Region, (_, b)| {
                 [
                     r[0].min(b[0]),
@@ -263,7 +268,7 @@ fn geometric(pairs: &[([f32; 2], [f32; 2])]) -> (Evidence, Region) {
             });
         }
     }
-    (result, region)
+    (result, artwork_region, region)
 }
 
 /// Where to look again: the promising pair with the most agreeing points.
@@ -273,24 +278,23 @@ pub struct Target {
     pub frame_region: Region,
 }
 
-pub fn zoom_target(artwork: &[Features], frames: &[Features]) -> Option<Target> {
-    let (i, j, region) = artwork
-        .iter()
-        .enumerate()
-        .flat_map(|(i, a)| {
-            frames
-                .iter()
-                .enumerate()
-                .map(move |(j, b)| (i, j, locate(a, b)))
-        })
-        .filter(|(_, _, (evidence, _))| evidence.promising())
-        .max_by_key(|(_, _, (evidence, _))| evidence.inliers)
-        .map(|(i, j, (_, region))| (i, j, region))?;
-    Some(Target {
-        frame: j,
-        artwork_region: locate(&frames[j], &artwork[i]).1,
-        frame_region: region,
-    })
+pub fn zoom_target(artwork: &[Features], frames: &[Features]) -> Result<Option<Target>, String> {
+    let mut best = None;
+    let mut inliers = 0;
+    for a in artwork {
+        for (frame, b) in frames.iter().enumerate() {
+            let (evidence, artwork_region, frame_region) = locate(a, b)?;
+            if evidence.promising() && evidence.inliers > inliers {
+                inliers = evidence.inliers;
+                best = Some(Target {
+                    frame,
+                    artwork_region,
+                    frame_region,
+                });
+            }
+        }
+    }
+    Ok(best)
 }
 
 /// The part of a picture around `region`, with a margin of a quarter of its size on each side.
@@ -313,11 +317,13 @@ mod tests {
     #[test]
     fn summary_is_normalized_and_empty_images_have_no_direction() {
         let empty = Features {
+            image_size: [512, 512],
             points: Vec::new(),
             descriptors: Vec::new(),
         };
         assert!(empty.summary().iter().all(|v| *v == 0.0));
         let f = Features {
+            image_size: [512, 512],
             points: vec![[0.5, 0.5]],
             descriptors: vec![vec![0.125; 64]],
         };
@@ -327,15 +333,17 @@ mod tests {
     #[test]
     fn corrupt_or_ambiguous_descriptors_do_not_produce_evidence() {
         let invalid = Features {
+            image_size: [512, 512],
             points: vec![[0.5, 0.5]; 8],
             descriptors: vec![vec![1.0]; 8],
         };
-        assert!(!compare(&invalid, &invalid).verified());
+        assert!(compare(&invalid, &invalid).is_err());
         let repeated = Features {
+            image_size: [512, 512],
             points: vec![[0.5, 0.5]; 20],
             descriptors: vec![vec![0.125; 64]; 20],
         };
-        assert_eq!(compare(&repeated, &repeated).matches, 0);
+        assert_eq!(compare(&repeated, &repeated).unwrap().matches, 0);
     }
     #[test]
     fn geometry_accepts_a_spread_transform_and_rejects_tiny_evidence() {
@@ -376,6 +384,32 @@ mod tests {
         assert!(!weak.promising());
     }
     #[test]
+    fn extra_panel_cannot_displace_the_originals_geometry_budget() {
+        let feature = Features {
+            image_size: [512, 512],
+            points: vec![[0.5, 0.5]],
+            descriptors: vec![vec![0.125; 64]],
+        };
+        let mut count = 0;
+        compare_views_with(
+            &[feature.clone(), feature.clone()],
+            &vec![feature.clone(); 4],
+            |_, _| {
+                count += 1;
+                Ok(Evidence::default())
+            },
+        )
+        .unwrap();
+        assert_eq!(count, 6);
+        assert!(
+            compare_views_with(&[feature.clone()], &[feature], |_, _| Err(
+                "inference failure".into()
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn embedded_model_runs_on_cpu() {
         let image = DynamicImage::ImageRgb8(image::RgbImage::from_fn(192, 128, |x, y| {
             let v = ((x * 79 + y * 131 + (x * y) % 37) % 256) as u8;
@@ -384,6 +418,33 @@ mod tests {
         let extractor = Extractor::new().unwrap();
         let features = extractor.extract(&image).unwrap();
         assert!(!features.points.is_empty());
-        assert!(compare(&features, &features).verified());
+        assert!(compare(&features, &features).unwrap().verified());
     }
+}
+
+/// Score externally produced correspondences with the exact production geometry verifier.
+#[cfg(test)]
+#[test]
+#[ignore = "requires LG_TASK_DIR with matcher-pairs.json from the local LighterGlue benchmark"]
+fn evaluate_lighterglue_correspondences() {
+    let root = std::path::PathBuf::from(std::env::var("LG_TASK_DIR").unwrap());
+    let data: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("matcher-pairs.json")).unwrap()).unwrap();
+    let mut results = Vec::new();
+    for entry in data.as_array().unwrap() {
+        let pairs: Vec<([f32; 2], [f32; 2])> =
+            serde_json::from_value(entry["points"].clone()).unwrap();
+        let start = std::time::Instant::now();
+        let evidence = geometric(&pairs).0;
+        results.push(serde_json::json!({"a":entry["a"],"b":entry["b"],"matcher":entry["matcher"],"evidence":evidence,"verified":evidence.verified(),"geometry_dev_ms":start.elapsed().as_secs_f64()*1000.0}));
+    }
+    std::fs::write(
+        root.join("geometry-results.json"),
+        serde_json::to_vec_pretty(&results).unwrap(),
+    )
+    .unwrap();
+    println!(
+        "evaluated {} pairs with the unchanged Rust geometry verifier",
+        results.len()
+    );
 }

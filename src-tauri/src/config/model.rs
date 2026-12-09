@@ -15,7 +15,7 @@ pub struct AppConfig {
     pub industry_base_url: Option<String>,
     pub dry_run: bool,
     pub auto_upload_enabled: bool,
-    pub recognition_concurrency: u32,
+    pub packaging_auto_upload_enabled: bool,
     pub video_concurrency: u32,
     pub disk_quota_mb: u64,
     pub retention_days: u32,
@@ -29,7 +29,7 @@ impl Default for AppConfig {
             industry_base_url: None,
             dry_run: true,
             auto_upload_enabled: false,
-            recognition_concurrency: 2,
+            packaging_auto_upload_enabled: false,
             video_concurrency: 1,
             disk_quota_mb: 20_480,
             retention_days: 30,
@@ -68,7 +68,7 @@ pub struct ConfigUpdate {
     pub industry_base_url: Option<String>,
     pub dry_run: Option<bool>,
     pub auto_upload_enabled: Option<bool>,
-    pub recognition_concurrency: Option<u32>,
+    pub packaging_auto_upload_enabled: Option<bool>,
     pub video_concurrency: Option<u32>,
     pub disk_quota_mb: Option<u64>,
     pub retention_days: Option<u32>,
@@ -92,8 +92,8 @@ impl AppConfig {
         if let Some(v) = update.auto_upload_enabled {
             next.auto_upload_enabled = v;
         }
-        if let Some(v) = update.recognition_concurrency {
-            next.recognition_concurrency = v;
+        if let Some(v) = update.packaging_auto_upload_enabled {
+            next.packaging_auto_upload_enabled = v;
         }
         if let Some(v) = update.video_concurrency {
             next.video_concurrency = v;
@@ -107,6 +107,14 @@ impl AppConfig {
         if let Some(v) = update.log_level {
             next.log_level = v;
         }
+        if (self.auto_upload_enabled || self.packaging_auto_upload_enabled)
+            && (next.auto_upload_enabled || next.packaging_auto_upload_enabled)
+            && self.industry_base_url != next.industry_base_url
+        {
+            return Err(AppError::Validation(
+                "Tắt tự động trước khi đổi server Industry".into(),
+            ));
+        }
         next.validate()?;
         Ok(next)
     }
@@ -114,11 +122,6 @@ impl AppConfig {
     pub fn validate(&self) -> AppResult<()> {
         if let Some(url) = &self.industry_base_url {
             normalize_base_url(url)?;
-        }
-        if !(1..=8).contains(&self.recognition_concurrency) {
-            return Err(AppError::Validation(
-                "recognitionConcurrency phải từ 1 đến 8".into(),
-            ));
         }
         if !(1..=4).contains(&self.video_concurrency) {
             return Err(AppError::Validation(
@@ -135,15 +138,16 @@ impl AppConfig {
                 "retentionDays phải từ 1 đến 3650".into(),
             ));
         }
-        if self.auto_upload_enabled && self.dry_run {
+        if (self.auto_upload_enabled || self.packaging_auto_upload_enabled) && self.dry_run {
             return Err(AppError::Validation(
                 "Không thể bật auto-upload khi đang ở chế độ dry-run".into(),
             ));
         }
-        // Upload integration does not exist yet (Phase 09): refuse to arm it.
-        if self.auto_upload_enabled {
+        if (self.auto_upload_enabled || self.packaging_auto_upload_enabled)
+            && self.industry_base_url.is_none()
+        {
             return Err(AppError::Validation(
-                "Auto-upload chưa được hỗ trợ ở phiên bản này".into(),
+                "Cần cấu hình Industry trước khi bật tự động".into(),
             ));
         }
         Ok(())
@@ -234,7 +238,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_upload_cannot_be_enabled_yet() {
+    fn auto_upload_requires_server_and_real_upload_mode() {
         let err = AppConfig::default()
             .apply(ConfigUpdate {
                 dry_run: Some(false),
@@ -243,6 +247,60 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, AppError::Validation(_)));
+        let enabled = AppConfig::default()
+            .apply(ConfigUpdate {
+                industry_base_url: Some("https://industry.example.com".into()),
+                dry_run: Some(false),
+                auto_upload_enabled: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(enabled.auto_upload_enabled);
+        assert!(enabled
+            .apply(ConfigUpdate {
+                dry_run: Some(true),
+                ..Default::default()
+            })
+            .is_err());
+        assert!(enabled
+            .apply(ConfigUpdate {
+                industry_base_url: Some("https://other.example.com".into()),
+                ..Default::default()
+            })
+            .is_err());
+    }
+
+    #[test]
+    fn packaging_is_independent_and_requires_server_and_upload_mode() {
+        let on = AppConfig::default()
+            .apply(ConfigUpdate {
+                industry_base_url: Some("https://example.test".into()),
+                dry_run: Some(false),
+                packaging_auto_upload_enabled: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(on.packaging_auto_upload_enabled && !on.auto_upload_enabled);
+        assert!(on
+            .apply(ConfigUpdate {
+                dry_run: Some(true),
+                ..Default::default()
+            })
+            .is_err());
+        assert!(on
+            .apply(ConfigUpdate {
+                industry_base_url: Some("https://other.test".into()),
+                ..Default::default()
+            })
+            .is_err());
+        assert!(
+            !on.apply(ConfigUpdate {
+                packaging_auto_upload_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap()
+            .packaging_auto_upload_enabled
+        );
     }
 
     #[test]

@@ -76,7 +76,7 @@ pub async fn sweep(db: &SqlitePool, dirs: &Dirs<'_>) -> AppResult<Deleted> {
     let ids: Vec<String> = sqlx::query_scalar(
         "SELECT r.media_id FROM uploaded_media r
          JOIN artwork_confirmations a ON a.media_id=r.media_id AND a.pw_order_id=r.pw_order_id
-         JOIN telegram_media m ON m.id=r.media_id WHERE m.download_status='completed'",
+         JOIN telegram_media m ON m.id=r.media_id WHERE m.download_status='completed' AND NOT EXISTS(SELECT 1 FROM supplement_media s WHERE s.media_id=m.id)",
     )
     .fetch_all(db)
     .await?;
@@ -141,6 +141,7 @@ pub async fn add_approval_retries(db: &SqlitePool, orders: &mut Vec<OrderPlan>) 
             qc_error: false,
             to_remove: 0,
             remove: Vec::new(),
+            retained: Vec::new(),
             stale: Vec::new(),
         });
     }

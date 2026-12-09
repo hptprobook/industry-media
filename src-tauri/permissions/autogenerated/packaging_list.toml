@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-packaging-list"
+description = "Enables the packaging_list command without any pre-configured scope."
+commands.allow = ["packaging_list"]
+
+[[permission]]
+identifier = "deny-packaging-list"
+description = "Denies the packaging_list command without any pre-configured scope."
+commands.deny = ["packaging_list"]

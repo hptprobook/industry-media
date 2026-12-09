@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-supplement-check"
+description = "Enables the supplement_check command without any pre-configured scope."
+commands.allow = ["supplement_check"]
+
+[[permission]]
+identifier = "deny-supplement-check"
+description = "Denies the supplement_check command without any pre-configured scope."
+commands.deny = ["supplement_check"]

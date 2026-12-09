@@ -183,3 +183,51 @@ pub async fn telegram_retry_failed_media(state: State<'_, AppState>) -> AppResul
     .await?;
     Ok(count)
 }
+
+#[tauri::command]
+pub async fn telegram_set_chat_workflow(
+    state: State<'_, AppState>,
+    chat_id: String,
+    workflow: String,
+) -> AppResult<()> {
+    if !["media", "packaging"].contains(&workflow.as_str()) {
+        return Err(AppError::Validation("Loại xử lý không hợp lệ".into()));
+    }
+    let account = state
+        .telegram
+        .active()
+        .await
+        .map(|(id, _)| id)
+        .ok_or_else(|| AppError::Validation("Chưa đăng nhập Telegram".into()))?;
+    let _media = crate::commands::upload::UPLOADING.try_lock().map_err(|_| {
+        AppError::Validation("Đang upload Media; đợi upload xong trước khi đổi loại group".into())
+    })?;
+    let _pack = crate::packaging::LOCK.try_lock().map_err(|_| {
+        AppError::Validation("Đợi lượt ảnh đóng gói dừng trước khi đổi loại group".into())
+    })?;
+    let changed = sqlx::query(
+        "UPDATE telegram_chats SET workflow=? WHERE account_id=? AND chat_id=? AND monitored=1",
+    )
+    .bind(&workflow)
+    .bind(account)
+    .bind(parse_chat_id(&chat_id)?)
+    .execute(&state.db)
+    .await?;
+    if changed.rows_affected() == 0 {
+        return Err(AppError::Validation(
+            "Bật theo dõi group trước khi chọn loại xử lý".into(),
+        ));
+    }
+    audit_chat(
+        &state,
+        "telegram.workflow_changed",
+        &chat_id,
+        serde_json::json!({"workflow":workflow}),
+    )
+    .await?;
+    if workflow == "packaging" {
+        crate::packaging::request(&state.db).await?;
+        state.jobs.wake();
+    }
+    Ok(())
+}

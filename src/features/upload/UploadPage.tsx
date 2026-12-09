@@ -231,7 +231,7 @@ export function OrderCard({
               >
                 <Button
                   size="small"
-                  disabled={busy}
+                  disabled={busy || !!order.problem}
                   loading={!!approval?.isPending}
                 >
                   Gửi lại Pending Approval
@@ -264,7 +264,7 @@ export function OrderCard({
                 <Button
                   type="primary"
                   size="small"
-                  disabled={busy}
+                  disabled={busy || !!order.problem}
                   loading={!!upload?.isPending}
                 >
                   Upload đơn này ({sendable.length})

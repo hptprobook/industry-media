@@ -1,36 +1,43 @@
-//! Offline Latin OCR. Model bytes live in the executable, independent of the current directory.
-use std::sync::{Mutex, OnceLock};
+//! Offline OCR for Windows/Linux: PP-OCRv6 medium, read from the files installed with the app.
+use std::path::PathBuf;
+use std::sync::OnceLock;
 
-use image::DynamicImage;
-use ocrs::{ImageSource, OcrEngine, OcrEngineParams};
-use rten::Model;
+use image::{DynamicImage, RgbImage};
 
-use super::OcrError;
+use super::paddle::Engine;
+use super::{OcrError, TextBlock};
 use crate::artwork::cutout::on_white;
+use crate::artwork::text_match::CURVED;
 
 const MAX_SIDE: u32 = 2048;
-static ENGINE: OnceLock<Result<Mutex<OcrEngine>, OcrError>> = OnceLock::new();
+/// A line read with less certainty is looked at again.
+const SURE: f32 = 0.9;
+/// In pixels: only lettering this wide is worth the time of a second look.
+const LARGE_LINE: f32 = 200.0;
+const SECOND_LOOKS: usize = 3;
+static MODEL_DIR: OnceLock<PathBuf> = OnceLock::new();
+static ENGINE: OnceLock<Result<Engine, OcrError>> = OnceLock::new();
 // Wait asynchronously before entering the blocking pool, even if several callers request OCR.
 static READER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn engine() -> Result<&'static Mutex<OcrEngine>, OcrError> {
+#[cfg(not(target_os = "macos"))]
+pub(super) fn set_model_dir(dir: PathBuf) {
+    let _ = MODEL_DIR.set(dir);
+}
+
+fn model_dir() -> PathBuf {
+    let source = || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/ppocr");
+    match MODEL_DIR.get() {
+        // `tauri dev` and tests run without installed resources.
+        Some(dir) if !cfg!(debug_assertions) || dir.join("rec.onnx").is_file() => dir.clone(),
+        _ => source(),
+    }
+}
+
+fn engine() -> Result<&'static Engine, OcrError> {
     ENGINE
         .get_or_init(|| {
-            let load = || {
-                let detection = Model::load_static_slice(include_bytes!(
-                    "../../../resources/ocrs/text-detection.onnx"
-                ))?;
-                let recognition = Model::load_static_slice(include_bytes!(
-                    "../../../resources/ocrs/text-recognition.onnx"
-                ))?;
-                OcrEngine::new(OcrEngineParams {
-                    detection_model: Some(detection),
-                    recognition_model: Some(recognition),
-                    ..Default::default()
-                })
-                .map_err(|error| -> Box<dyn std::error::Error> { Box::new(error) })
-            };
-            load().map(Mutex::new).map_err(|error| {
+            Engine::load(&model_dir()).map_err(|error| {
                 tracing::warn!(%error, "portable OCR model initialization failed");
                 OcrError::Failed
             })
@@ -39,36 +46,84 @@ fn engine() -> Result<&'static Mutex<OcrEngine>, OcrError> {
         .map_err(|error| *error)
 }
 
-pub(super) async fn read(images: Vec<DynamicImage>) -> Result<String, OcrError> {
+fn failed(error: String) -> OcrError {
+    tracing::warn!(%error, "portable OCR failed");
+    OcrError::Failed
+}
+
+fn prepared(image: DynamicImage) -> Result<RgbImage, OcrError> {
+    if image.width() == 0 || image.height() == 0 {
+        return Err(OcrError::Failed);
+    }
+    let image = if image.width().max(image.height()) > MAX_SIDE {
+        image.thumbnail(MAX_SIDE, MAX_SIDE)
+    } else {
+        image
+    };
+    Ok(on_white(&image))
+}
+
+/// The lines of one picture for matching: straight ones, those bent along an arc, and with
+/// `second_look` another reading of large lettering that came out doubtful (unlit neon).
+fn all_lines(engine: &Engine, image: &RgbImage, second_look: bool) -> Result<Vec<String>, String> {
+    let (blocks, curved) = engine.read_with_curves(image)?;
+    let mut doubtful: Vec<&TextBlock> = blocks
+        .iter()
+        .filter(|b| {
+            second_look
+                && b.confidence.is_some_and(|c| c < SURE)
+                && b.width * image.width() as f32 >= LARGE_LINE
+        })
+        .collect();
+    doubtful.sort_by(|a, b| (b.width * b.height).total_cmp(&(a.width * a.height)));
+    let mut texts: Vec<String> = blocks.iter().map(|b| b.text.clone()).collect();
+    for block in doubtful.into_iter().take(SECOND_LOOKS) {
+        let (width, height) = (image.width() as f32, image.height() as f32);
+        let margin = block.height * height * 0.1;
+        let x = (block.x * width - margin).max(0.0);
+        let y = (block.y * height - margin).max(0.0);
+        let crop = image::imageops::crop_imm(
+            image,
+            x as u32,
+            y as u32,
+            (block.width * width + 2.0 * margin).min(width - x) as u32,
+            (block.height * height + 2.0 * margin).min(height - y) as u32,
+        )
+        .to_image();
+        for again in engine.read(&crop)? {
+            if !texts.contains(&again.text) {
+                texts.push(again.text);
+            }
+        }
+    }
+    texts.extend(curved.into_iter().map(|line| format!("{CURVED}{line}")));
+    Ok(texts)
+}
+
+pub(super) async fn read(images: Vec<DynamicImage>, second_look: bool) -> Result<String, OcrError> {
     if images.is_empty() {
         return Ok(String::new());
     }
     let _one = READER.lock().await;
     tokio::task::spawn_blocking(move || {
-        let engine = engine()?.lock().map_err(|_| OcrError::Failed)?;
-        let mut texts = Vec::with_capacity(images.len());
+        let engine = engine()?;
+        let mut texts = Vec::new();
         for image in images {
-            if image.width() == 0 || image.height() == 0 {
-                return Err(OcrError::Failed);
-            }
-            let bounded = if image.width().max(image.height()) > MAX_SIDE {
-                image.thumbnail(MAX_SIDE, MAX_SIDE)
-            } else {
-                image
-            };
-            let rgb = on_white(&bounded);
-            let source = ImageSource::from_bytes(rgb.as_raw(), rgb.dimensions())
-                .map_err(|_| OcrError::Failed)?;
-            let input = engine.prepare_input(source).map_err(|_| OcrError::Failed)?;
-            let text = engine.get_text(&input).map_err(|_| OcrError::Failed)?;
-            if !text.trim().is_empty() {
-                texts.push(text);
-            }
+            let image = prepared(image)?;
+            texts.extend(all_lines(engine, &image, second_look).map_err(failed)?);
         }
         Ok(texts.join("\n"))
     })
     .await
     .map_err(|_| OcrError::Failed)?
+}
+
+/// Line boxes let OrderID extraction distinguish a row value from unrelated barcodes.
+pub(super) async fn blocks(image: DynamicImage) -> Result<Vec<TextBlock>, OcrError> {
+    let _one = READER.lock().await;
+    tokio::task::spawn_blocking(move || engine()?.read(&prepared(image)?).map_err(failed))
+        .await
+        .map_err(|_| OcrError::Failed)?
 }
 
 #[cfg(test)]
@@ -80,7 +135,7 @@ mod tests {
         let image =
             image::load_from_memory(include_bytes!("../../../tests/fixtures/ocr-english.png"))
                 .unwrap();
-        let text = read(vec![image]).await.unwrap().to_uppercase();
+        let text = read(vec![image], true).await.unwrap().to_uppercase();
         assert!(text.contains("INDUSTRY MEDIA"), "{text}");
         assert!(text.contains("LYN502518"), "{text}");
         let words = crate::artwork::text_match::words("Industry Media");
@@ -92,10 +147,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn line_boxes_keep_text_and_normalized_geometry() {
+        let image =
+            image::load_from_memory(include_bytes!("../../../tests/fixtures/ocr-english.png"))
+                .unwrap();
+        let blocks = blocks(image).await.unwrap();
+        assert!(blocks.iter().any(|b| b.text.contains("LYN502518")));
+        assert!(blocks
+            .iter()
+            .all(|b| b.x.is_finite() && b.y.is_finite() && b.width > 0.0 && b.height > 0.0));
+    }
+
+    #[tokio::test]
     async fn blank_images_are_successful_reads_without_text() {
         let blank = DynamicImage::ImageRgba8(image::RgbaImage::new(320, 160));
-        assert!(read(vec![blank]).await.unwrap().trim().is_empty());
-        assert_eq!(read(Vec::new()).await.unwrap(), "");
+        assert!(read(vec![blank], true).await.unwrap().trim().is_empty());
+        assert_eq!(read(Vec::new(), true).await.unwrap(), "");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PACKAGING_SAMPLE_DIR; runs the Windows/Linux OCR backend on the four photos"]
+    async fn packaging_samples_with_portable_line_boxes() {
+        let root = std::env::var("PACKAGING_SAMPLE_DIR").unwrap();
+        let mut failures = Vec::new();
+        for (file, expected) in [
+            ("2026-12-09 08.43.09.jpg", "4244230949"),
+            ("2026-12-09 08.44.07.jpg", "4245862632"),
+            ("2026-12-09 08.44.14.jpg", "4241269579"),
+            ("2026-12-09 08.44.18.jpg", "4239984191"),
+        ] {
+            let bytes = std::fs::read(std::path::Path::new(&root).join(file)).unwrap();
+            let image = crate::artwork::frames::decode(&bytes).unwrap();
+            let found = crate::packaging::order_id::read_with(image, blocks)
+                .await
+                .unwrap();
+            println!("portable {file}: {found:?}");
+            if found.as_deref() != Ok(expected) {
+                failures.push(file);
+            }
+        }
+        assert!(failures.is_empty(), "Failed photos: {failures:?}");
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -111,5 +202,37 @@ mod tests {
             .await
             .unwrap()
             .contains("LYN502518"));
+    }
+
+    #[tokio::test]
+    async fn text_of_an_older_engine_is_forgotten_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        for sql in [
+            "CREATE TABLE artwork_texts (sha256 TEXT, text TEXT)",
+            "CREATE TABLE media_texts (media_id TEXT, text TEXT)",
+            "INSERT INTO artwork_texts VALUES ('a', 'old')",
+        ] {
+            sqlx::query(sql).execute(&db).await.unwrap();
+        }
+        let count = || async {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM artwork_texts")
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        };
+        let marker = dir.path().join("ocr-engine");
+        super::super::forget_text(&db, &marker, "new")
+            .await
+            .unwrap();
+        assert_eq!(count().await, 0);
+        sqlx::query("INSERT INTO artwork_texts VALUES ('a', 'fresh')")
+            .execute(&db)
+            .await
+            .unwrap();
+        super::super::forget_text(&db, &marker, "new")
+            .await
+            .unwrap();
+        assert_eq!(count().await, 1);
     }
 }

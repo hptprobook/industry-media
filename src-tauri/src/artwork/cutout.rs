@@ -5,6 +5,7 @@
 use image::{DynamicImage, Rgb, RgbImage};
 
 mod portable;
+mod sheet;
 
 /// Largest channel difference from the border colour that still counts as background.
 const BACKGROUND_TOLERANCE: u8 = 18;
@@ -12,6 +13,10 @@ const BACKGROUND_TOLERANCE: u8 = 18;
 const FLAT_BORDER: f32 = 0.9;
 /// A view with less than this share of non-white pixels says nothing (a white product).
 const LEAST_INK: f32 = 0.05;
+/// A pixel whose channels differ more than this has colour; black, grey and white do not.
+const COLOUR_SPREAD: u8 = 40;
+/// A panel of a coloured sheet with less colour than this shows only plain parts.
+const LEAST_COLOUR_IN_PANEL: f32 = 0.002;
 
 /// Transparent parts become white.
 pub fn on_white(image: &DynamicImage) -> RgbImage {
@@ -60,8 +65,15 @@ fn product_only(picture: &RgbImage, mask: &[bool]) -> Option<DynamicImage> {
 }
 
 /// The design of an artwork drawn on one flat colour, without the small labels around it
-/// (dimensions). `None` for anything else, such as a photographed mock-up.
+/// (dimensions) and, when the design has colour, without the plain black parts drawn for the
+/// workshop (base plates, frames, side views). `None` for anything else, such as a photographed
+/// mock-up.
 pub fn design_view(image: &DynamicImage) -> Option<DynamicImage> {
+    sheet_design(image).map(|(view, _)| view)
+}
+
+/// `design_view`, and whether it kept only the coloured parts.
+fn sheet_design(image: &DynamicImage) -> Option<(DynamicImage, bool)> {
     let picture = on_white(image);
     let (width, height) = (picture.width() as usize, picture.height() as usize);
     if width < 2 || height < 2 {
@@ -85,14 +97,58 @@ pub fn design_view(image: &DynamicImage) -> Option<DynamicImage> {
         return None;
     }
     let ink: Vec<bool> = picture.pixels().map(|p| differs(&p.0)).collect();
-    product_only(&picture, &main_parts(&ink, width, height))
+    let (mask, decorated) = main_parts(&picture, &ink, true);
+    product_only(&picture, &mask).map(|view| (view, decorated))
 }
 
-/// Keeps the connected block that spans the largest box and the others of a similar weight.
-fn main_parts(ink: &[bool], width: usize, height: usize) -> Vec<bool> {
+/// Keep the original, its cutout, and at most four separate panels from a design sheet.
+pub fn artwork_views(image: DynamicImage) -> Vec<DynamicImage> {
+    let mut extra = Vec::new();
+    let mut panels = sheet::views(&image);
+    if let Some((view, decorated)) = sheet_design(&image) {
+        extra.push(view);
+        // A panel holding only workshop parts would match any similar frame.
+        if decorated {
+            panels.retain(|panel| coloured_share(&on_white(panel)) >= LEAST_COLOUR_IN_PANEL);
+        }
+    }
+    extra.extend(panels);
+    let mut views = vec![image];
+    views.extend(extra);
+    views
+}
+
+fn coloured(pixel: &Rgb<u8>) -> bool {
+    let [r, g, b] = pixel.0;
+    r.max(g).max(b) - r.min(g).min(b) > COLOUR_SPREAD
+}
+
+fn coloured_share(picture: &RgbImage) -> f32 {
+    let count = picture.pixels().filter(|p| coloured(p)).count();
+    count as f32 / picture.pixels().len().max(1) as f32
+}
+
+struct Block {
+    pixels: usize,
+    coloured: usize,
+    /// Of the surrounding box.
+    area: usize,
+}
+
+impl Block {
+    fn decorated(&self) -> bool {
+        self.coloured * 50 >= self.pixels
+    }
+}
+
+/// Keeps the connected block that spans the largest box and the others of a similar weight. With
+/// `prefer_colour` (drawings, not photos), when a large block has colour only coloured blocks are
+/// kept, and the second value is true if that dropped a plain one.
+fn main_parts(picture: &RgbImage, ink: &[bool], prefer_colour: bool) -> (Vec<bool>, bool) {
+    let (width, height) = (picture.width() as usize, picture.height() as usize);
     let mut label = vec![0usize; ink.len()];
-    // (pixels, area of the surrounding box), block `n` at `n - 1`.
-    let mut blocks: Vec<(usize, usize)> = Vec::new();
+    // Block `n` at `n - 1`.
+    let mut blocks: Vec<Block> = Vec::new();
     let mut stack = Vec::new();
     for start in 0..ink.len() {
         if !ink[start] || label[start] != 0 {
@@ -101,10 +157,12 @@ fn main_parts(ink: &[bool], width: usize, height: usize) -> Vec<bool> {
         let id = blocks.len() + 1;
         label[start] = id;
         stack.push(start);
-        let (mut pixels, mut left, mut top, mut right, mut bottom) = (0, width, height, 0, 0);
+        let (mut pixels, mut colour) = (0, 0);
+        let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
         while let Some(at) = stack.pop() {
             let (x, y) = (at % width, at / width);
             pixels += 1;
+            colour += usize::from(coloured(picture.get_pixel(x as u32, y as u32)));
             (left, top) = (left.min(x), top.min(y));
             (right, bottom) = (right.max(x), bottom.max(y));
             for ny in y.saturating_sub(1)..=(y + 1).min(height - 1) {
@@ -117,15 +175,27 @@ fn main_parts(ink: &[bool], width: usize, height: usize) -> Vec<bool> {
                 }
             }
         }
-        blocks.push((pixels, (right - left + 1) * (bottom - top + 1)));
+        blocks.push(Block {
+            pixels,
+            coloured: colour,
+            area: (right - left + 1) * (bottom - top + 1),
+        });
     }
-    let Some(main) = (0..blocks.len()).max_by_key(|&i| blocks[i].1) else {
-        return vec![false; ink.len()];
+    let Some(main) = (0..blocks.len()).max_by_key(|&i| blocks[i].area) else {
+        return (vec![false; ink.len()], false);
     };
-    label
-        .iter()
-        .map(|&id| id > 0 && (id - 1 == main || blocks[id - 1].0 * 5 >= blocks[main].0))
-        .collect()
+    let weighty = |i: usize| i == main || blocks[i].pixels * 5 >= blocks[main].pixels;
+    // A small coloured mark must not push a black product out of the view.
+    let by_colour = prefer_colour
+        && blocks
+            .iter()
+            .any(|b| b.decorated() && b.area * 25 >= ink.len());
+    let keep: Vec<bool> = (0..blocks.len())
+        .map(|i| weighty(i) && (!by_colour || blocks[i].decorated()))
+        .collect();
+    let dropped = by_colour && (0..blocks.len()).any(|i| weighty(i) && !blocks[i].decorated());
+    let mask = label.iter().map(|&id| id > 0 && keep[id - 1]).collect();
+    (mask, dropped)
 }
 
 /// macOS 14+ prefers Vision; other platforms (or a failed Vision request) use the portable

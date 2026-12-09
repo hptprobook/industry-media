@@ -134,7 +134,13 @@ async fn features(
     let images = frames::media_images(file, mime)
         .await
         .map_err(|e| e.code().to_string())?;
+    let is_artwork = id.starts_with("art:");
     let found = tokio::task::spawn_blocking(move || {
+        let images = if is_artwork {
+            images.into_iter().flat_map(cutout::artwork_views).collect()
+        } else {
+            images
+        };
         images
             .iter()
             .map(|image| model.extract(image))
@@ -161,10 +167,10 @@ async fn closer_look(
     let promising = {
         let (artwork, frames_seen) = (artwork.clone(), frames_seen.clone());
         tokio::task::spawn_blocking(move || {
-            local_features::zoom_target(&artwork, &frames_seen).is_some()
+            local_features::zoom_target(&artwork, &frames_seen).map(|target| target.is_some())
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??
     };
     if !promising {
         return Ok(None);
@@ -180,9 +186,9 @@ async fn closer_look(
         let Some(whole) = drawings.first() else {
             return Ok(None);
         };
-        for drawing in cutout::design_view(whole).iter().chain([whole]) {
+        for drawing in &cutout::artwork_views(whole.clone()) {
             let features = [model.extract(drawing)?];
-            let Some(target) = local_features::zoom_target(&features, &frames_seen) else {
+            let Some(target) = local_features::zoom_target(&features, &frames_seen)? else {
                 continue;
             };
             let Some(photo) = images.get(target.frame) else {
@@ -195,7 +201,7 @@ async fn closer_look(
                 continue;
             };
             let evidence =
-                local_features::compare(&model.extract(&drawing)?, &model.extract(&photo)?);
+                local_features::compare(&model.extract(&drawing)?, &model.extract(&photo)?)?;
             if evidence.confirmed_closer() {
                 return Ok(Some(evidence));
             }
@@ -207,7 +213,7 @@ async fn closer_look(
 }
 
 pub async fn index(db: &SqlitePool, cache: &Path, media_dir: &Path) -> Result<(), String> {
-    index_some(db, cache, media_dir, None).await
+    index_some(db, cache, media_dir, None, false).await
 }
 pub async fn index_media(
     db: &SqlitePool,
@@ -215,21 +221,27 @@ pub async fn index_media(
     media_dir: &Path,
     id: &str,
 ) -> Result<(), String> {
-    index_some(db, cache, media_dir, Some(id)).await
+    index_some(db, cache, media_dir, Some(id), false).await
+}
+/// Batch automation verifies every candidate, including OCR hits, before assigning any file.
+pub async fn index_all(db: &SqlitePool, cache: &Path, media_dir: &Path) -> Result<(), String> {
+    index_some(db, cache, media_dir, None, true).await
 }
 async fn index_some(
     db: &SqlitePool,
     cache: &Path,
     media_dir: &Path,
     only: Option<&str>,
+    exhaustive: bool,
 ) -> Result<(), String> {
     tokio::fs::create_dir_all(root(cache))
         .await
         .map_err(|e| e.to_string())?;
     let matching = Matching::load(db).await.map_err(|e| e.code().to_string())?;
     let files: HashMap<String, (String, String)> = sqlx::query_as::<_, (String, String, String)>(
-        "SELECT id, local_file_path, mime_type FROM telegram_media
-         WHERE download_status = 'completed' AND local_file_path IS NOT NULL",
+        "SELECT m.id, m.local_file_path, m.mime_type FROM telegram_media m
+         JOIN telegram_chats c ON c.account_id=m.account_id AND c.chat_id=m.chat_id
+         WHERE m.download_status = 'completed' AND m.local_file_path IS NOT NULL AND c.workflow='media' AND NOT EXISTS(SELECT 1 FROM packaging_results p WHERE p.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id)",
     )
     .fetch_all(db)
     .await
@@ -253,8 +265,8 @@ async fn index_some(
         // OCR settles only its own media. Keep the full geometry budget for the other media.
         for candidate in ranked
             .into_iter()
-            .filter(|r| r.words.is_empty())
-            .take(SHORTLIST)
+            .filter(|r| exhaustive || r.words.is_empty())
+            .take(if exhaustive { usize::MAX } else { SHORTLIST })
         {
             let id = &candidate.media.info.id;
             if only.is_some_and(|only| only != id) {
@@ -277,7 +289,14 @@ async fn index_some(
                         model.clone(),
                         cache,
                         &art_key,
-                        &sync::thumb_path(cache, sha),
+                        &{
+                            let full = sync::full_artwork_path(cache, sha);
+                            if full.is_file() {
+                                full
+                            } else {
+                                sync::thumb_path(cache, sha)
+                            }
+                        },
                         "image/jpeg",
                     )
                     .await
@@ -286,6 +305,9 @@ async fn index_some(
                             memory.insert(art_key.clone(), Arc::new(found));
                         }
                         Err(e) => {
+                            if exhaustive {
+                                return Err(e);
+                            }
                             unavailable.insert(art_key);
                             tracing::warn!(error = %e, "detail artwork unavailable");
                             continue;
@@ -304,6 +326,9 @@ async fn index_some(
                             memory.insert(media_key.clone(), Arc::new(found));
                         }
                         Err(e) => {
+                            if exhaustive {
+                                return Err(e);
+                            }
                             unavailable.insert(media_key);
                             tracing::warn!(error = %e, "detail media unavailable");
                             continue;
@@ -316,7 +341,7 @@ async fn index_some(
                     let (a, b) = (a.clone(), b.clone());
                     tokio::task::spawn_blocking(move || local_features::compare_views(&a, &b))
                         .await
-                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())??
                 };
                 if !best.verified() {
                     let path = crate::storage::safe_join(media_dir, relative)
@@ -330,6 +355,7 @@ async fn index_some(
                     match closer_look(model.clone(), a, b, &drawing, &path, mime).await {
                         Ok(Some(found)) => best = found,
                         Ok(None) => {}
+                        Err(e) if exhaustive => return Err(e),
                         Err(e) => tracing::warn!(error = %e, "closer look failed"),
                     }
                 }
@@ -403,6 +429,187 @@ pub async fn cache_images(
 mod tests {
     use super::*;
 
+    /// Read-only diagnostic on explicitly supplied files; never accesses the app database/server.
+    #[tokio::test]
+    #[ignore = "requires ARTWORK_SAMPLE, MEDIA_SAMPLE and PAIR_REPORT; local images only"]
+    async fn diagnose_local_artwork_pair() {
+        let art_path = PathBuf::from(std::env::var("ARTWORK_SAMPLE").unwrap());
+        let media_path = PathBuf::from(std::env::var("MEDIA_SAMPLE").unwrap());
+        let art = frames::media_images(&art_path, "image/png")
+            .await
+            .unwrap()
+            .remove(0);
+        let media = frames::media_images(&media_path, "image/jpeg")
+            .await
+            .unwrap()
+            .remove(0);
+        let model = Arc::new(Extractor::new().unwrap());
+        let production = cutout::artwork_views(art.clone());
+        let names = [
+            "whole",
+            "design_view",
+            "panel_1",
+            "panel_2",
+            "panel_3",
+            "panel_4",
+        ];
+        let mut drawings: Vec<_> = production
+            .into_iter()
+            .enumerate()
+            .map(|(i, image)| (names[i], image))
+            .collect();
+        let mut photos = vec![("whole", media.clone())];
+        if let Some(cut) = cutout::photo_view(&media) {
+            photos.push(("photo_view", cut));
+        }
+        let extract = |items: &Vec<(&str, image::DynamicImage)>| {
+            items
+                .iter()
+                .map(|(_, image)| model.extract(image).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let a = Arc::new(extract(&drawings));
+        let b = Arc::new(extract(&photos));
+        let baseline = local_features::compare_views(&a, &b).unwrap();
+        let closer = closer_look(
+            model.clone(),
+            a.clone(),
+            b.clone(),
+            &art_path,
+            &media_path,
+            "image/jpeg",
+        )
+        .await
+        .unwrap();
+        // A diagnostic ablation, not production behavior: compare each half of the design sheet.
+        let half = art.width() / 2;
+        for (name, x, width) in [
+            ("left_half", 0, half),
+            ("right_half", half, art.width() - half),
+        ] {
+            let image = art.crop_imm(x, 0, width, art.height());
+            let cut = cutout::design_view(&image);
+            drawings.push((name, image));
+            if let Some(cut) = cut {
+                drawings.push((
+                    if x == 0 {
+                        "left_design"
+                    } else {
+                        "right_design"
+                    },
+                    cut,
+                ));
+            }
+        }
+        let all_a = extract(&drawings);
+        let mut pairs = Vec::new();
+        for (i, a) in all_a.iter().enumerate() {
+            for (j, b) in b.iter().enumerate() {
+                let evidence = local_features::compare(a, b).unwrap();
+                let cosine: f32 = a
+                    .summary()
+                    .iter()
+                    .zip(b.summary())
+                    .map(|(x, y)| x * y)
+                    .sum();
+                pairs.push(serde_json::json!({"artwork":drawings[i].0,"photo":photos[j].0,"evidence":evidence,
+                    "verified":evidence.verified(),"promising":evidence.promising(),"shortlist_cosine":cosine}));
+            }
+        }
+        let dimensions = |items: &Vec<(&str, image::DynamicImage)>| {
+            items.iter().map(|(name,image)|
+            serde_json::json!({"view":name,"width":image.width(),"height":image.height()})).collect::<Vec<_>>()
+        };
+        let report = serde_json::json!({"version":local_features::VERSION,"baseline":baseline,"baseline_verified":baseline.verified(),
+            "closer_look":closer,"artwork_views":dimensions(&drawings),"photo_views":dimensions(&photos),"pairs":pairs});
+        std::fs::write(
+            std::env::var("PAIR_REPORT").unwrap(),
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
+        println!("{report}");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ARTWORK_SAMPLE, MEDIA_SAMPLE, NEGATIVE_SAMPLES; local photo regression"]
+    async fn multi_design_sheet_matches_real_photo_and_rejects_unrelated_photos() {
+        let art_path = PathBuf::from(std::env::var("ARTWORK_SAMPLE").unwrap());
+        let photo_path = PathBuf::from(std::env::var("MEDIA_SAMPLE").unwrap());
+        let art = frames::media_images(&art_path, "image/png")
+            .await
+            .unwrap()
+            .remove(0);
+        let photo = frames::media_images(&photo_path, "image/jpeg")
+            .await
+            .unwrap()
+            .remove(0);
+        let extractor = Arc::new(Extractor::new().unwrap());
+        let mut photos = vec![photo.clone()];
+        if let Some(cut) = cutout::photo_view(&photo) {
+            photos.push(cut);
+        }
+        let b: Vec<_> = photos
+            .iter()
+            .map(|im| extractor.extract(im).unwrap())
+            .collect();
+        let full_views = cutout::artwork_views(art.clone());
+        assert!(full_views.len() >= 4 && full_views.len() <= 6);
+        let a: Vec<_> = full_views
+            .iter()
+            .map(|im| extractor.extract(im).unwrap())
+            .collect();
+        let evidence = local_features::compare_views(&a, &b).unwrap();
+        println!("fresh artwork: {evidence:?}");
+        assert!(evidence.verified());
+        // The cached JPEG used after a version bump must work too, without a network download.
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        art.thumbnail(2048, 2048)
+            .to_rgb8()
+            .write_to(&mut encoded, image::ImageFormat::Jpeg)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cached = dir.path().join("art.jpg");
+        std::fs::write(&cached, encoded.into_inner()).unwrap();
+        tokio::fs::create_dir_all(root(dir.path())).await.unwrap();
+        let cached_features = features(
+            extractor.clone(),
+            dir.path(),
+            "art:sheet",
+            &cached,
+            "image/jpeg",
+        )
+        .await
+        .unwrap();
+        let cached_evidence = local_features::compare_views(&cached_features, &b).unwrap();
+        println!("cached JPEG: {cached_evidence:?}");
+        assert!(cached_evidence.verified());
+        let negative_paths: Vec<String> = serde_json::from_slice(
+            &std::fs::read(std::env::var("NEGATIVE_SAMPLES").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!negative_paths.is_empty());
+        for path in negative_paths {
+            let image = frames::media_images(Path::new(&path), "image/jpeg")
+                .await
+                .unwrap()
+                .remove(0);
+            let mut views = vec![image.clone()];
+            if let Some(cut) = cutout::photo_view(&image) {
+                views.push(cut);
+            }
+            let negative: Vec<_> = views
+                .iter()
+                .map(|im| extractor.extract(im).unwrap())
+                .collect();
+            let evidence = local_features::compare_views(&a, &negative).unwrap();
+            println!(
+                "negative {}: {evidence:?}",
+                Path::new(&path).file_name().unwrap().to_string_lossy()
+            );
+            assert!(!evidence.verified(), "unrelated photo: {path}");
+        }
+    }
+
     #[tokio::test]
     async fn text_matches_do_not_skip_or_consume_the_geometry_shortlist() {
         use crate::artwork::store::{self, NewOrder};
@@ -436,18 +643,12 @@ mod tests {
             .unwrap();
         store::save_artwork_text(&db, "sha", "MASON").await.unwrap();
         tokio::fs::create_dir_all(root(dir.path())).await.unwrap();
-        let descriptors = vec![Features {
-            points: (0..25)
-                .map(|i| [(i % 5) as f32 * 0.2 + 0.05, (i / 5) as f32 * 0.2 + 0.05])
-                .collect(),
-            descriptors: (0..25)
-                .map(|i| {
-                    let mut d = vec![0.0; 64];
-                    d[i] = 1.0;
-                    d
-                })
-                .collect(),
-        }];
+        let test_image =
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(192, 128, |x, y| {
+                let v = ((x * 79 + y * 131 + (x * y) % 37) % 256) as u8;
+                image::Rgb([v, v.wrapping_add(50), v.wrapping_add(100)])
+            }));
+        let descriptors = vec![Extractor::new().unwrap().extract(&test_image).unwrap()];
         write(&feature_path(dir.path(), "art:sha"), &descriptors)
             .await
             .unwrap();
@@ -461,14 +662,12 @@ mod tests {
             store::save_media_text(&db, &id, Ok(if n <= SHORTLIST { "MASON" } else { "" }))
                 .await
                 .unwrap();
-            if n > SHORTLIST {
-                write(
-                    &feature_path(dir.path(), &format!("media:{id}")),
-                    &descriptors,
-                )
-                .await
-                .unwrap();
-            }
+            write(
+                &feature_path(dir.path(), &format!("media:{id}")),
+                &descriptors,
+            )
+            .await
+            .unwrap();
         }
         let last = format!("media-{}", SHORTLIST + 2);
         // Realtime scanning of just the new media must work with an existing OCR hit too.
@@ -482,6 +681,11 @@ mod tests {
         assert!(scores.pairs.values().all(|e| e.verified()));
         let matching = Matching::load(&db).await.unwrap();
         assert_eq!(matching.ranked(&matching.orders[0]).len(), SHORTLIST + 3);
+        // Automatic mode must also verify every OCR hit, with no shortlist/page limit.
+        index_all(&db, dir.path(), dir.path()).await.unwrap();
+        let exhaustive = load(&db).await.unwrap();
+        assert_eq!(exhaustive.pairs.len(), SHORTLIST + 3);
+        assert!(exhaustive.pairs.values().all(|e| e.verified()));
     }
 
     #[tokio::test]
@@ -510,7 +714,6 @@ mod tests {
         let thumbnail = |_: &str| dir.path().join("preview.jpg");
         let dirs = crate::telegram::library::Dirs {
             media: dir.path(),
-            evidence: dir.path(),
             thumbnail: &thumbnail,
         };
         crate::telegram::library::delete(&db, &dirs, &["m".into()])

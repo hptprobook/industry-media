@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::dto::{
     CompleteMediaResult, CurrentUser, HealthStatus, MediaCapture, PendingMediaPage,
-    PendingMediaQuery, SubItemPage, UploadBatchResult,
+    PendingMediaQuery, SubItemPage, SyncMediaResult, UploadBatchResult,
 };
 use super::error::{IndustryError, IndustryResult};
 use super::token::AccessToken;
@@ -109,6 +109,13 @@ pub trait IndustryClient: Send + Sync {
         progress: Option<ProgressFn>,
         cancel: &CancellationToken,
     ) -> IndustryResult<UploadBatchResult>;
+
+    /// `PUT /media/sync-crm` — append/resync media while preserving current CRM approval status.
+    async fn sync_media(
+        &self,
+        token: &AccessToken,
+        order_ids: &[String],
+    ) -> IndustryResult<SyncMediaResult>;
 
     /// `PUT /media/complete` — changes production status (FINISH → MEDIA, CRM Pending Approval).
     /// Called after an upload the user asked for; never retried automatically.

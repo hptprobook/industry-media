@@ -5,7 +5,7 @@ export type PageKey =
   | "telegram"
   | "library"
   | "albums"
-  | "recognition"
+  | "packaging"
   | "artwork"
   | "upload"
   | "jobs"
@@ -14,11 +14,11 @@ export type PageKey =
 export const PAGE_LABELS: Record<PageKey, string> = {
   dashboard: "Tổng quan",
   artwork: "Media",
+  packaging: "Ảnh đóng gói",
   upload: "Upload",
   library: "Ảnh & video",
   albums: "Album",
   telegram: "Telegram",
-  recognition: "Nhận diện",
   jobs: "Hàng đợi",
   settings: "Cài đặt",
   logs: "Nhật ký",

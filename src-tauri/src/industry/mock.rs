@@ -37,6 +37,8 @@ struct MockState {
     sub_items: HashMap<String, Vec<SubItem>>,
     reject_barcodes: HashSet<String>,
     failing_deletes: HashSet<String>,
+    failing_media_sync: HashSet<String>,
+    lose_upload_response: bool,
     completed: Vec<String>,
     injected: VecDeque<IndustryError>,
     calls: Vec<&'static str>,
@@ -71,6 +73,18 @@ impl MockIndustryClient {
         self.lock()
             .accounts
             .insert(email.to_ascii_lowercase(), (password.to_string(), user));
+    }
+
+    pub fn lose_next_upload_response(&self) {
+        self.lock().lose_upload_response = true;
+    }
+
+    pub fn fail_media_sync_for(&self, order_id: &str, fail: bool) {
+        if fail {
+            self.lock().failing_media_sync.insert(order_id.into());
+        } else {
+            self.lock().failing_media_sync.remove(order_id);
+        }
     }
 
     pub fn set_token_ttl(&self, secs: i64) {
@@ -381,7 +395,24 @@ impl IndustryClient for MockIndustryClient {
             .pending
             .iter()
             .find(|i| i.sub_barcode == upload.sub_barcode)
-            .and_then(|i| i.order_id.as_ref().and_then(|o| o.id.clone()));
+            .and_then(|i| i.order_id.as_ref().and_then(|o| o.id.clone()))
+            .or_else(|| {
+                s.details
+                    .values()
+                    .find(|detail| {
+                        detail["children"].as_array().is_some_and(|children| {
+                            children
+                                .iter()
+                                .filter_map(|c| c["itemId"].as_str())
+                                .any(|id| {
+                                    s.sub_items.get(id).is_some_and(|items| {
+                                        items.iter().any(|i| i.sub_barcode == upload.sub_barcode)
+                                    })
+                                })
+                        })
+                    })
+                    .and_then(|detail| detail["orderId"].as_str().map(str::to_owned))
+            });
         let capture = MediaCapture {
             id: format!("{:024x}", s.calls.len()),
             sub_barcode: upload.sub_barcode.clone(),
@@ -398,10 +429,41 @@ impl IndustryClient for MockIndustryClient {
             .entry(upload.sub_barcode.clone())
             .or_default()
             .push(capture.clone());
+        if std::mem::take(&mut s.lose_upload_response) {
+            return Err(IndustryError::Network);
+        }
         Ok(UploadBatchResult {
             uploaded: vec![capture],
             failed: vec![],
         })
+    }
+
+    async fn sync_media(
+        &self,
+        token: &AccessToken,
+        order_ids: &[String],
+    ) -> IndustryResult<SyncMediaResult> {
+        if order_ids.is_empty() || order_ids.len() > 100 {
+            return Err(IndustryError::InvalidInput("orderIds không hợp lệ".into()));
+        }
+        for id in order_ids {
+            validate_object_id(id)?;
+        }
+        let s = self.enter("sync_media")?;
+        Self::require(
+            &s,
+            token,
+            &[permission::ORDERS_EDIT, permission::PACKAGE_EDIT],
+        )?;
+        let mut result = SyncMediaResult::default();
+        for id in order_ids {
+            if s.failing_media_sync.contains(id) {
+                result.failed_order_ids.push(id.clone());
+            } else {
+                result.synced_order_ids.push(id.clone());
+            }
+        }
+        Ok(result)
     }
 
     async fn complete_media(

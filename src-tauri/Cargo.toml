@@ -37,25 +37,20 @@ grammers-client = { version = "0.12", default-features = false }
 grammers-session = { version = "0.12", default-features = false, features = ["serde"] }
 chacha20poly1305 = "0.10"
 getrandom = "0.3"
-# Barcode recognition (Phase 06). rxing (Apache-2.0) is fed raw luma, so its `image` feature (and the
-# exact `image` version it pins) stays off.
-rxing = { version = "0.9", default-features = false, features = ["decoders", "multi_barcode_readers", "oned", "qrcode", "datamatrix", "encoding_rs"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff"] }
 imageproc = { version = "0.27", default-features = false }
 # XFeat local features use the portable Rust ONNX runtime.
 sha2 = "0.10"
 rten = "0.28.0"
-
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-# Latin/English OCR uses the same Rust inference runtime as XFeat.
-ocrs = { version = "=0.14.0", default-features = false, features = ["onnx"] }
+# PP-OCR runs on the same runtime; this reads its outputs.
+rten-tensor = "0.28.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
 # Text in pictures (Phase 13), read by the system's Vision framework.
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSIndexSet", "NSString"] }
-objc2-vision = { version = "0.3", default-features = false, features = ["std", "VNGenerateForegroundInstanceMaskRequest", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes"] }
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "VNGenerateForegroundInstanceMaskRequest", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
@@ -64,28 +59,16 @@ keyring = { version = "3", features = ["windows-native"] }
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
 [dev-dependencies]
-# Exercise the portable backend on macOS too, without changing the system reader.
-ocrs = { version = "=0.14.0", default-features = false, features = ["onnx"] }
 tempfile = "3"
 wiremock = "0.6"
-# Encoders only to generate test barcodes.
-rxing = { version = "0.9", default-features = false, features = ["encoders"] }
 
 # Pixel loops are unusably slow without optimisation, also in dev and tests.
-[profile.dev.package.rxing]
-opt-level = 3
 [profile.dev.package.image]
 opt-level = 3
 [profile.dev.package.imageproc]
 opt-level = 3
 
 [profile.dev.package.rten]
-opt-level = 3
-[profile.dev.package.ocrs]
-opt-level = 3
-[profile.dev.package.rten-imageproc]
-opt-level = 3
-[profile.dev.package.rten-sequence]
 opt-level = 3
 [profile.dev.package.rten-gemm]
 opt-level = 3
@@ -105,3 +88,19 @@ opt-level = "s"
 # Unwind: a decoder panicking on a hostile image must fail one job, not the app.
 panic = "unwind"
 strip = true
+
+# Inference and pixel loops are optimised for speed; at "s" reading text takes twice as long.
+[profile.release.package.rten]
+opt-level = 3
+[profile.release.package.rten-gemm]
+opt-level = 3
+[profile.release.package.rten-tensor]
+opt-level = 3
+[profile.release.package.rten-simd]
+opt-level = 3
+[profile.release.package.rten-vecmath]
+opt-level = 3
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.imageproc]
+opt-level = 3

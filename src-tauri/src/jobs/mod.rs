@@ -21,7 +21,6 @@ pub use store::{Job, NewJob};
 pub enum Category {
     TelegramSync,
     Download,
-    Recognition,
     ArtworkIndex,
     ImageProcessing,
     VideoProcessing,
@@ -30,10 +29,9 @@ pub enum Category {
 }
 
 impl Category {
-    pub const ALL: [Category; 8] = [
+    pub const ALL: [Category; 7] = [
         Self::TelegramSync,
         Self::Download,
-        Self::Recognition,
         Self::ArtworkIndex,
         Self::ImageProcessing,
         Self::VideoProcessing,
@@ -45,7 +43,6 @@ impl Category {
         match self {
             Self::TelegramSync => "telegram_sync",
             Self::Download => "download",
-            Self::Recognition => "recognition",
             Self::ArtworkIndex => "artwork_index",
             Self::ImageProcessing => "image_processing",
             Self::VideoProcessing => "video_processing",

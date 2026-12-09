@@ -40,7 +40,6 @@ describe("SettingsPage", () => {
       toUpdate({
         industryBaseUrl: " https://a.example.com ",
         dryRun: true,
-        recognitionConcurrency: 2,
         videoConcurrency: 1,
         diskQuotaGb: 20,
         retentionDays: 30,
@@ -49,7 +48,6 @@ describe("SettingsPage", () => {
     ).toEqual({
       industryBaseUrl: "https://a.example.com",
       dryRun: true,
-      recognitionConcurrency: 2,
       videoConcurrency: 1,
       diskQuotaMb: 20480,
       retentionDays: 30,

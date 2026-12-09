@@ -32,6 +32,7 @@ pub struct MonitoredChat {
     pub kind: String,
     pub title: String,
     pub username: Option<String>,
+    pub workflow: String,
     pub last_message_id: i64,
     pub backfill_before_id: Option<i64>,
     pub backfill_remaining: i64,
@@ -77,6 +78,7 @@ pub struct DownloadTarget {
     pub chat_id: i64,
     pub kind: String,
     pub monitored: bool,
+    pub workflow: String,
     pub message_id: i64,
     pub mime_type: String,
     pub file_size: Option<i64>,
@@ -94,7 +96,8 @@ pub struct MediaCounts {
     pub completed_bytes: i64,
 }
 
-const CHAT_COLUMNS: &str = "chat_id, kind, title, username, last_message_id, backfill_before_id, \
+const CHAT_COLUMNS: &str =
+    "chat_id, kind, title, username, workflow, last_message_id, backfill_before_id, \
      backfill_remaining, last_synced_at, last_error_code";
 
 pub async fn monitored_chats(db: &SqlitePool, account: i64) -> AppResult<Vec<MonitoredChat>> {
@@ -378,7 +381,7 @@ pub async fn reconcile_jobs(db: &SqlitePool) -> AppResult<()> {
 
 pub async fn download_target(db: &SqlitePool, id: &str) -> AppResult<Option<DownloadTarget>> {
     Ok(sqlx::query_as(
-        "SELECT m.id, m.account_id, m.chat_id, c.kind, c.monitored, m.message_id, m.mime_type,
+        "SELECT m.id, m.account_id, m.chat_id, c.kind, c.monitored, c.workflow, m.message_id, m.mime_type,
            m.file_size, m.download_status
          FROM telegram_media m
          JOIN telegram_chats c ON c.account_id = m.account_id AND c.chat_id = m.chat_id

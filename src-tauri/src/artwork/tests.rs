@@ -446,6 +446,22 @@ fn words_of_an_artwork_are_found_despite_reading_errors() {
     assert_eq!(find("Est 1977", "1978"), None);
     // Sheet words and dimensions are not searched for.
     assert!(text_match::words("Left 12\" 10\" 8\" 6 in").is_empty());
+    // Sizes, paint codes and the colour names beside them are not part of the product.
+    assert!(
+        text_match::words("120 cm\n(100 mm) 118\"\n10 in\nTDP141 GY24\ngreen\ngreen").is_empty()
+    );
+    assert_eq!(
+        text_match::words("The Green Family\nsince 2019 in Texas\nGB18"),
+        ["The", "Green", "Family", "since", "2019", "Texas"]
+    );
+    // An arc loses its spaces and sometimes its last letters.
+    let arc = Haystack::new("\u{2312}MEUERFAM\nHOME ICE");
+    let wanted = |words: &str| arc.find(&text_match::words(words)).map(|found| found.0);
+    assert_eq!(wanted("MEUER").unwrap(), ["MEUER"]);
+    assert_eq!(wanted("MEUERFAMILY").unwrap(), ["MEUERFAMILY"]);
+    assert!(Haystack::new("MEUERFAM")
+        .find(&text_match::words("MEUER"))
+        .is_none());
     assert!(!text_match::searchable(&text_match::words("Right &Liz")));
 }
 
@@ -681,4 +697,92 @@ async fn queue_takes_qc_error_orders_and_reopens_uploaded_ones() {
             .await
             .unwrap();
     assert_eq!(listed, ["SB1", "SB2"]);
+}
+
+#[tokio::test]
+async fn new_feature_version_reindexes_cached_sheet_from_full_image_without_downloading() {
+    struct Capture(std::sync::Mutex<Vec<(u32, u32)>>);
+    #[async_trait]
+    impl Embedding for Capture {
+        async fn embed(&self, images: Vec<DynamicImage>) -> Result<Vec<Vec<f32>>, EmbedError> {
+            *self.0.lock().unwrap() = images.iter().map(|im| (im.width(), im.height())).collect();
+            Ok(images.iter().map(|_| vec![0.125; 64]).collect())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::database::open(&dir.path().join("app.sqlite"))
+        .await
+        .unwrap();
+    store::replace_orders(&db, &[order("SB1", &["red"])])
+        .await
+        .unwrap();
+    let sha = "cached-sheet";
+    sqlx::query("INSERT INTO artwork_files(url,state,sha256) VALUES('red','ready',?)")
+        .bind(sha)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO artwork_embeddings(sha256,model_version,vector,view_count) VALUES(?,'xfeat-only-v2-512px-192pts-top3-ransac1',?,1)")
+        .bind(sha).bind(vec![0u8;256]).execute(&db).await.unwrap();
+    store::save_artwork_text(&db, sha, "").await.unwrap();
+    std::fs::write(super::sync::thumb_path(dir.path(), sha), png([255, 0, 0])).unwrap();
+    let mut image = RgbImage::from_pixel(400, 400, Rgb([170, 170, 170]));
+    for y in 50..350 {
+        for x in 40..145 {
+            image.put_pixel(x, y, Rgb([230, 10, 10]));
+        }
+    }
+    for y in 50..350 {
+        for x in 245..360 {
+            image.put_pixel(x, y, Rgb([10, 20, 230]));
+        }
+    }
+    image
+        .save_with_format(
+            super::sync::full_artwork_path(dir.path(), sha),
+            ImageFormat::Png,
+        )
+        .unwrap();
+    let embedding = Capture(Default::default());
+    let fetcher = FakeFetcher(Default::default());
+    index_pictures(
+        &db,
+        dir.path(),
+        &fetcher,
+        &embedding,
+        &ColourReader,
+        &Progress::default(),
+    )
+    .await
+    .unwrap();
+    let dimensions = embedding.0.lock().unwrap();
+    assert_eq!(dimensions[0], (400, 400));
+    assert!(dimensions.len() >= 4 && dimensions.len() <= 6);
+    assert!(fetcher.0.lock().unwrap().is_empty());
+    assert_eq!(
+        store::wanted(&db).await.unwrap()[0].embedded_sha.as_deref(),
+        Some(sha)
+    );
+}
+
+#[test]
+fn a_design_view_drops_plain_workshop_parts_only_beside_a_coloured_design() {
+    use super::cutout::design_view;
+    let sheet = |design: [u8; 3]| {
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(400, 400, |x, y| {
+            let inside = |l, t, r, b| x >= l && x < r && y >= t && y < b;
+            image::Rgb(if inside(80, 40, 320, 220) {
+                design
+            } else if inside(80, 280, 320, 340) {
+                [5, 5, 5]
+            } else {
+                [96, 96, 96]
+            })
+        }))
+    };
+    let coloured = design_view(&sheet([200, 120, 40])).unwrap();
+    assert_eq!((coloured.width(), coloured.height()), (240, 180));
+    // An all-black product keeps every large part, as before.
+    let black = design_view(&sheet([10, 10, 10])).unwrap();
+    assert_eq!((black.width(), black.height()), (240, 300));
 }

@@ -7,7 +7,7 @@ export interface AppConfig {
   industryBaseUrl: string | null;
   dryRun: boolean;
   autoUploadEnabled: boolean;
-  recognitionConcurrency: number;
+  packagingAutoUploadEnabled: boolean;
   videoConcurrency: number;
   diskQuotaMb: number;
   retentionDays: number;
@@ -74,7 +74,6 @@ export interface AppPaths {
   sessionsDir: string;
   mediaOriginalDir: string;
   mediaProcessedDir: string;
-  evidenceDir: string;
   modelsDir: string;
   cacheDir: string;
   artworkCacheDir: string;
@@ -270,9 +269,11 @@ export interface TelegramChat {
   username: string | null;
   protected: boolean;
   monitored: boolean;
+  workflow: "media" | "packaging";
 }
 
 export interface MonitoredChat {
+  workflow: "media" | "packaging";
   chatId: string;
   title: string;
   backfillRemaining: number;
@@ -353,7 +354,6 @@ export interface LibraryPage {
 export type JobCategory =
   | "telegram_sync"
   | "download"
-  | "recognition"
   | "artwork_index"
   | "image_processing"
   | "video_processing"
@@ -400,58 +400,6 @@ export interface JobPage {
   total: number;
 }
 
-// ---------- Barcode recognition (Phase 06) ----------
-
-export type ScanFilter = "all" | "found" | "none" | "multiple" | "failed";
-export type BarcodeKind = "sub_barcode" | "order_code" | "tracking" | "product_code" | "unknown";
-
-export interface RecognitionOverview {
-  waiting: number;
-  scanned: number;
-  withBarcode: number;
-  multiple: number;
-  failed: number;
-  averageMs: number | null;
-  maxMs: number | null;
-}
-
-export interface FoundBarcode {
-  rawValue: string;
-  format: string;
-  kind: BarcodeKind;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-export interface ScanRow {
-  mediaId: string;
-  chatTitle: string;
-  messageId: string;
-  messageDate: string;
-  status: "completed" | "failed" | "unsupported";
-  engineVersion: string;
-  barcodeCount: number;
-  elapsedMs: number | null;
-  /** Some decoder passes did not run: codes may be missing. */
-  incomplete: boolean;
-  hasEvidence: boolean;
-  errorCode: string | null;
-  barcodes: FoundBarcode[];
-}
-
-export interface ScanListQuery {
-  filter: ScanFilter;
-  limit: number;
-  offset: number;
-}
-
-export interface ScanPage {
-  items: ScanRow[];
-  total: number;
-}
-
 // ---------- Artwork matching (Phase 13) — mirrors src-tauri/src/commands/artwork.rs ----------
 
 export interface ArtworkCounts {
@@ -472,11 +420,24 @@ export interface ArtworkCounts {
   mediaRead: number;
 }
 
+export interface AutomationStatus {
+  phase: string;
+  plannedOrders: number;
+  finishedOrders: number;
+  uploadedFiles: number;
+  failedOrders: number;
+  unmatchedFiles: number;
+  ambiguousFiles: number;
+  currentOrder: string | null;
+  message: string | null;
+}
+
 export interface ArtworkOverview {
   modelInstalled: boolean;
   ffmpegFound: boolean;
   syncing: boolean;
   syncError: string | null;
+  automation: AutomationStatus;
   counts: ArtworkCounts;
   /** `[error code, number of pictures]` */
   errors: [string, number][];
@@ -554,6 +515,7 @@ export interface AlbumSuggestion {
 }
 
 export interface AlbumFile {
+  supplement?: { pwOrderId: string; state: "reserved" | "uploaded" | "synced"; error: string | null } | null;
   mediaId: string;
   mimeType: string;
   assigned: AlbumAssigned | null;
@@ -635,4 +597,50 @@ export interface OrderMedia {
   assigned: MediaRef[];
   /** Unassigned files of the same Telegram groups. */
   siblings: MediaRef[];
+}
+
+export interface PackagingPhoto {
+  mediaId: string;
+  mimeType: string;
+  downloadStatus: string;
+  state: "pending" | "ready" | "review" | "uploaded";
+  detectedCode: string | null;
+  manualCode: string | null;
+  reason: string | null;
+}
+export interface PackagingAlbum {
+  key: string;
+  chatTitle: string;
+  messageDate: string;
+  monitored: boolean;
+  photos: PackagingPhoto[];
+}
+export interface PackagingOverview {
+  status: { running: boolean; phase: string; scanned: number; uploaded: number; held: number; message: string | null };
+  albums: { items: PackagingAlbum[]; total: number };
+}
+export interface PackagingManualInput { albumKey: string; orderCode: string; mediaIds: string[] }
+export interface PackagingManualResult { uploaded: string[]; failed: [string, string][] }
+
+export interface SupplementInput {
+  expectedFingerprint?: string;
+  albumKey: string;
+  pwOrderId: string;
+  mediaIds: string[];
+}
+export interface SupplementPlan {
+  fingerprint: string;
+  pwOrderId: string;
+  status: string;
+  existing: number;
+  files: UploadFilePlan[];
+  problem: string | null;
+}
+export interface SupplementOutcome {
+  uploaded: string[];
+  alreadyPresent: string[];
+  failed: { mediaId: string; reason: string }[];
+  crmSynced: boolean;
+  syncProblem: string | null;
+  cleanupFailed: number;
 }

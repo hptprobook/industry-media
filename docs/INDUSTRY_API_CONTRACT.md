@@ -85,8 +85,13 @@ Body `{ "pwOrderId", "fileUrl" }`. Gỡ liên kết ở CRM rồi soft-delete; g
 
 Hàng đợi QC Lỗi: A5/A6 với `status=qc-error`, **không** gửi `includeQcErrorReturnFor` (đơn Hoàn Thiện vẫn là `status=finish&includeQcErrorReturnFor=media`).
 
+### A14. `PUT /media/sync-crm` — PWM-ORDERS-EDIT | PWM-PACKAGE-EDIT
+
+Body `{ orderIds: [ObjectId] }`. Response `{ success, data: { syncedOrderIds, skippedOrderIds, failedOrderIds } }`.
+For explicit photo supplementation only: `syncMediaToCrm` forwards all current active captures with `preserveStatus=true`; CRM persists media while skipping approval auto-transition. A selected order is confirmed synced only when present in `syncedOrderIds` and absent from failed/skipped lists. No automatic PUT retry; files remain local until sync is confirmed. Does not call A11 or reopen QC.
+
 ### Không dùng
-`DELETE /media/:mediaId`, `PUT /media/sync-crm`, `PUT /media/complete-pending-approval` (admin), `POST /auth/register`.
+`PUT /media/complete-pending-approval` (admin), `POST /auth/register`.
 
 ## B. Đề xuất cho Industry (tài liệu, chưa implement, không sửa source Industry)
 | Interface spec | Hiện trạng | Đề xuất |

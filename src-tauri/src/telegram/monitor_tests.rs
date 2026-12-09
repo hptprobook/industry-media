@@ -137,7 +137,6 @@ async fn liked_cleanup_removes_album_and_late_results_cannot_restore_it() {
     let album_id = &media.iter().find(|m| m.message_id == 6).unwrap().id;
     let (relative, _) = library::file_of(&f.db, album_id).await.unwrap().unwrap();
     let cache = f.dir.path().join("cache");
-    let evidence = f.dir.path().join("evidence");
     tokio::fs::create_dir_all(&cache).await.unwrap();
     let preview = sync::media_thumb_path(&cache, album_id);
     tokio::fs::write(&preview, b"preview").await.unwrap();
@@ -159,9 +158,7 @@ async fn liked_cleanup_removes_album_and_late_results_cannot_restore_it() {
         .find(|m| m.message_id == 5)
         .unwrap()
         .liked = true;
-    let result = liked_cleanup::run_once(&f.monitor, &evidence, &cache)
-        .await
-        .unwrap();
+    let result = liked_cleanup::run_once(&f.monitor, &cache).await.unwrap();
     assert_eq!((result.deleted, result.failed), (2, 0));
     assert!(!f.dir.path().join("media").join(relative).exists());
     assert!(!preview.exists());
@@ -230,13 +227,9 @@ async fn liked_cleanup_deletes_a_liked_video_but_keeps_unliked_and_missing_messa
             .liked = true;
         messages.retain(|m| m.message_id != 8);
     }
-    let result = liked_cleanup::run_once(
-        &f.monitor,
-        &f.dir.path().join("evidence"),
-        &f.dir.path().join("cache"),
-    )
-    .await
-    .unwrap();
+    let result = liked_cleanup::run_once(&f.monitor, &f.dir.path().join("cache"))
+        .await
+        .unwrap();
     assert_eq!(result.deleted, 1);
     assert_eq!(library::list(&f.db, "video", 10, 0).await.unwrap().total, 0);
     assert_eq!(library::list(&f.db, "image", 10, 0).await.unwrap().total, 2);
@@ -252,10 +245,9 @@ async fn liked_cleanup_keeps_files_on_request_failure_and_ignores_unmonitored_ch
     f.monitor.sync_once(None).await.unwrap();
     f.drain().await;
     f.mock.state.lock().unwrap().fail_next = Some(TelegramError::FloodWait(30));
-    let evidence = f.dir.path().join("evidence");
     let cache = f.dir.path().join("cache");
     assert_eq!(
-        liked_cleanup::run_once(&f.monitor, &evidence, &cache)
+        liked_cleanup::run_once(&f.monitor, &cache)
             .await
             .unwrap_err(),
         TelegramError::FloodWait(30)
@@ -273,7 +265,7 @@ async fn liked_cleanup_keeps_files_on_request_failure_and_ignores_unmonitored_ch
             .for_each(|m| m.liked = true);
     }
     assert_eq!(
-        liked_cleanup::run_once(&f.monitor, &evidence, &cache)
+        liked_cleanup::run_once(&f.monitor, &cache)
             .await
             .unwrap()
             .deleted,
@@ -366,7 +358,6 @@ async fn deleting_removes_the_file_and_is_not_downloaded_again() {
     std::fs::write(thumbnail(&id), b"x").unwrap();
     let dirs = Dirs {
         media: &media,
-        evidence: f.dir.path(),
         thumbnail: &thumbnail,
     };
     let ids = [id.clone(), "unknown".to_string()];
@@ -687,7 +678,6 @@ async fn an_album_is_liked_only_when_all_of_it_is_approved() {
     let thumbnail = |media: &str| cache.join(media);
     let dirs = library::Dirs {
         media: &f.monitor.media_dir,
-        evidence: &cache,
         thumbnail: &thumbnail,
     };
     library::delete(&f.db, &dirs, &[id(6)]).await.unwrap();

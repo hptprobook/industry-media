@@ -2,6 +2,9 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tansta
 import { backend } from "../services/backend";
 import type {
   ConfigUpdate,
+  SupplementInput,
+  SupplementOutcome,
+  PackagingManualInput,
   IndustryLoginInput,
   PendingMediaQuery,
   TelegramCredentialsInput,
@@ -9,7 +12,6 @@ import type {
   MediaListQuery,
   JobCategory,
   JobListQuery,
-  ScanListQuery,
   ArtworkConfirmAllInput,
   ArtworkConfirmInput,
   ArtworkRejectInput,
@@ -198,6 +200,7 @@ function useMonitorMutation<TVars, TResult>(fn: (v: TVars) => Promise<TResult>) 
 }
 
 export const useSetChatMonitored = () => useMonitorMutation(backend.telegramSetChatMonitored);
+export const useSetChatWorkflow = () => useMonitorMutation(backend.telegramSetChatWorkflow);
 export const useSyncHistory = () => useMonitorMutation(backend.telegramSyncHistory);
 export const useRetryFailedMedia = () =>
   useMonitorMutation<undefined, number>(() => backend.telegramRetryFailedMedia());
@@ -237,32 +240,6 @@ export const useRetryJob = () => useJobMutation((id: string) => backend.jobsRetr
 export const useRetryFailedJobs = () =>
   useJobMutation((category: JobCategory | null) => backend.jobsRetryFailed(category));
 export const useSetQueuePaused = () => useJobMutation(backend.jobsSetPaused);
-
-// ---------- Barcode recognition ----------
-
-export const useRecognitionOverview = () =>
-  useQuery({
-    queryKey: ["recognition", "overview"],
-    queryFn: backend.recognitionOverview,
-    refetchInterval: 5_000,
-  });
-
-export const useScans = (query: ScanListQuery) =>
-  useQuery({
-    queryKey: ["recognition", "list", query],
-    queryFn: () => backend.recognitionList(query),
-    refetchInterval: 5_000,
-    placeholderData: (previous) => previous,
-  });
-
-/** Loaded only while its dialog is open and dropped soon after: images are large. */
-export const useEvidence = (mediaId: string | null) =>
-  useQuery({
-    queryKey: ["recognition", "evidence", mediaId],
-    queryFn: () => backend.recognitionEvidence(mediaId as string),
-    enabled: mediaId !== null,
-    gcTime: 30_000,
-  });
 
 // ---------- Artwork matching ----------
 
@@ -360,7 +337,7 @@ export function useArtworkReject() {
 
 export function refreshAfterUpload(qc: QueryClient) {
   return Promise.all(
-    ["library", "albums", "artwork", "orderMedia", "recognition", "telegram"].map((key) =>
+    ["library", "albums", "artwork", "orderMedia", "telegram"].map((key) =>
       qc.invalidateQueries({ queryKey: [key] }),
     ),
   );
@@ -455,7 +432,7 @@ export function useLibraryDelete() {
   return useMutation({
     mutationFn: (ids: string[]) => backend.libraryDelete(ids),
     onSettled: () => {
-      for (const key of [["library", "list"], ["albums"], ["telegram"], ["artwork"], ["recognition"]]) {
+      for (const key of [["library", "list"], ["albums"], ["telegram"], ["artwork"]]) {
         void qc.invalidateQueries({ queryKey: key });
       }
     },
@@ -467,6 +444,38 @@ export function useResendApproval() {
   return useMutation({
     mutationFn: (pwOrderId: string) => backend.resendApproval(pwOrderId),
     retry: false,
+    onSettled: () => refreshAfterUpload(qc),
+  });
+}
+
+// ---------- Packaging photos (OrderID) ----------
+export const usePackagingAlbums = (filter: string, page: number) => useQuery({
+  queryKey: ["packaging", filter, page],
+  queryFn: () => backend.packagingList(filter, 10, (page - 1) * 10),
+  refetchInterval: 3_000,
+  retry: false,
+});
+export function usePackagingScan() {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: () => backend.packagingScan(true),
+    onSettled: () => { void qc.invalidateQueries({ queryKey: ["packaging"] }); void qc.invalidateQueries({ queryKey: ["jobs"] }); },
+  });
+}
+export function usePackagingUpload() {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: (input: PackagingManualInput) => backend.packagingUpload(input),
+    retry: false,
+    onSettled: () => { void qc.invalidateQueries({ queryKey: ["packaging"] }); void qc.invalidateQueries({ queryKey: ["audit"] }); },
+  });
+}
+
+export function useSupplementCheck() {
+  return useMutation({ mutationFn: (input: SupplementInput) => backend.supplementCheck(input), retry: false });
+}
+export function useSupplementUpload(onSuccess?: (result: SupplementOutcome) => void) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: (input: SupplementInput) => backend.supplementUpload(input), retry: false,
+    onSuccess,
     onSettled: () => refreshAfterUpload(qc),
   });
 }

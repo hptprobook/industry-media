@@ -2,7 +2,7 @@ import { lazy, Suspense, useState } from "react";
 import { Badge, Button, Drawer, Layout, Menu, Skeleton, Tooltip } from "antd";
 import {
   AppstoreOutlined,
-  BarcodeOutlined,
+  InboxOutlined,
   CloudUploadOutlined,
   DashboardOutlined,
   FileSearchOutlined,
@@ -20,6 +20,7 @@ import { WorkPanel } from "../features/jobs/WorkPanel";
 import { NavigationContext, PAGE_LABELS, type PageKey } from "./navigation";
 
 const PAGES = {
+  packaging: lazy(() => import("../features/packaging/PackagingPage").then((m) => ({ default: m.PackagingPage }))),
   dashboard: lazy(() =>
     import("../features/dashboard/DashboardPage").then((m) => ({
       default: m.DashboardPage,
@@ -51,11 +52,6 @@ const PAGES = {
   telegram: lazy(() =>
     import("../features/telegram/TelegramPage").then((m) => ({
       default: m.TelegramPage,
-    })),
-  ),
-  recognition: lazy(() =>
-    import("../features/recognition/RecognitionPage").then((m) => ({
-      default: m.RecognitionPage,
     })),
   ),
   settings: lazy(() =>
@@ -117,6 +113,7 @@ export function App() {
                 label: collapsed ? "" : "XỬ LÝ MEDIA",
                 children: [
                   item("artwork", <PictureOutlined />),
+                  item("packaging", <InboxOutlined />),
                   item("upload", <CloudUploadOutlined />),
                   item("library", <FolderOpenOutlined />),
                   item("albums", <AppstoreOutlined />),
@@ -128,7 +125,6 @@ export function App() {
                 children: [
                   item("jobs", <OrderedListOutlined />),
                   item("telegram", <SendOutlined />),
-                  item("recognition", <BarcodeOutlined />),
                 ],
               },
               {

@@ -50,6 +50,8 @@ const COMMANDS: &[&str] = &[
     "library_thumbnail",
     "library_video",
     "album_list",
+    "supplement_check",
+    "supplement_upload",
     "album_assign",
     "album_unassign",
     "upload_dry_run",
@@ -58,6 +60,10 @@ const COMMANDS: &[&str] = &[
     "order_media",
     "resend_approval",
     "library_delete",
+    "packaging_list",
+    "packaging_scan",
+    "packaging_upload",
+    "telegram_set_chat_workflow",
 ];
 
 fn main() {

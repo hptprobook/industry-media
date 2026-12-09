@@ -2,6 +2,8 @@
 
 Date: 2026-12-08
 
+Status: engine superseded by [ADR 0015](0015-ppocr.md) on 2026-12-09.
+
 ## Decision
 
 Use published ocrs 0.14.0 with only the ONNX feature on non-macOS targets.

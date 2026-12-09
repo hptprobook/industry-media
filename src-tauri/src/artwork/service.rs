@@ -65,6 +65,18 @@ fn similarity(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
+/// Comparable evidence across orders: verified geometric points win over text-only evidence.
+/// Text never breaks an equal geometric score; different orders tied at the top need review.
+pub fn evidence_strength(detail_matches: Option<usize>, words: &[String]) -> (usize, usize) {
+    let points = detail_matches.unwrap_or(0);
+    let text = if points == 0 {
+        words.iter().map(|w| w.chars().count()).sum()
+    } else {
+        0
+    };
+    (points, text)
+}
+
 pub struct Ranked<'a> {
     pub detail_matches: Option<usize>,
     pub rank: u32,

@@ -70,7 +70,7 @@ mod tests {
     }
 
     #[test]
-    fn geometry_reranks_without_changing_cosine_or_overriding_text_and_confirmations() {
+    fn geometry_points_take_priority_while_text_and_manual_ownership_remain_available() {
         let mut m = fixture(Vec::new());
         let ranked = m.ranked(&m.orders[0]);
         assert_eq!(ranked[0].media.info.id, "detail");
@@ -79,7 +79,8 @@ mod tests {
         m.media[1].info.confirmed_sub_barcode = Some("another-order".into());
         assert_eq!(m.ranked(&m.orders[0]).len(), 0);
         let text = fixture(vec!["MASON".into()]);
-        assert_eq!(text.ranked(&text.orders[0])[0].media.info.id, "look-alike");
+        assert_eq!(text.ranked(&text.orders[0])[0].media.info.id, "detail");
+        assert_eq!(text.ranked(&text.orders[0])[1].media.info.id, "look-alike");
     }
 
     #[test]
@@ -96,7 +97,10 @@ mod tests {
             .collect();
         assert_eq!(ids, ["detail"]);
         m.media[0].info.confirmed_sub_barcode = Some("order".into());
-        assert_eq!(m.ranked(&m.orders[0])[0].media.info.id, "look-alike");
+        assert!(m
+            .ranked(&m.orders[0])
+            .iter()
+            .any(|r| r.media.info.id == "look-alike"));
     }
 
     #[test]
@@ -143,7 +147,7 @@ mod tests {
                 .iter()
                 .map(|r| r.media.info.id.as_str())
                 .collect::<Vec<_>>(),
-            ["look-alike", "video", "detail"]
+            ["video", "detail", "look-alike"]
         );
         assert_eq!(ranked.iter().map(|r| r.rank).collect::<Vec<_>>(), [1, 2, 3]);
         assert!(ranked
@@ -265,16 +269,9 @@ impl Matching {
                 || r.detail_matches.is_some()
                 || r.media.info.confirmed_sub_barcode.is_some()
         });
-        // Stable sorting preserves the OCR share order; geometry-only matches follow by inliers.
+        // The same score drives per-order display, cross-order ownership and album suggestions.
         ranked.sort_by_key(|r| {
-            (
-                r.words.is_empty(),
-                std::cmp::Reverse(if r.words.is_empty() {
-                    r.detail_matches.unwrap_or(0)
-                } else {
-                    0
-                }),
-            )
+            std::cmp::Reverse(service::evidence_strength(r.detail_matches, &r.words))
         });
         for (index, item) in ranked.iter_mut().enumerate() {
             item.rank = (index + 1) as u32;

@@ -22,7 +22,6 @@ import { IndustryConnectionCard } from "../industry/IndustryConnectionCard";
 interface FormValues {
   industryBaseUrl: string;
   dryRun: boolean;
-  recognitionConcurrency: number;
   videoConcurrency: number;
   diskQuotaGb: number;
   retentionDays: number;
@@ -32,7 +31,6 @@ interface FormValues {
 const toForm = (c: AppConfig): FormValues => ({
   industryBaseUrl: c.industryBaseUrl ?? "",
   dryRun: c.dryRun,
-  recognitionConcurrency: c.recognitionConcurrency,
   videoConcurrency: c.videoConcurrency,
   diskQuotaGb: Math.round(c.diskQuotaMb / 1024),
   retentionDays: c.retentionDays,
@@ -42,7 +40,6 @@ const toForm = (c: AppConfig): FormValues => ({
 export const toUpdate = (v: FormValues): ConfigUpdate => ({
   industryBaseUrl: v.industryBaseUrl.trim(),
   dryRun: v.dryRun,
-  recognitionConcurrency: v.recognitionConcurrency,
   videoConcurrency: v.videoConcurrency,
   diskQuotaMb: v.diskQuotaGb * 1024,
   retentionDays: v.retentionDays,
@@ -111,14 +108,6 @@ export function SettingsPage() {
 
           <Card title="Tài nguyên & lưu trữ" style={{ marginBottom: 16 }}>
             <Flex gap={16} wrap>
-              <Form.Item
-                name="recognitionConcurrency"
-                label="Số luồng nhận diện"
-                tooltip="Áp dụng sau khi mở lại app"
-                rules={[{ required: true }]}
-              >
-                <InputNumber min={1} max={8} precision={0} />
-              </Form.Item>
               <Form.Item
                 name="videoConcurrency"
                 label="Số video xử lý song song"

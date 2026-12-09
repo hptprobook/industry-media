@@ -47,6 +47,15 @@ pub struct AlbumFile {
     pub assigned: Option<Assigned>,
     /// Empty once assigned.
     pub suggestions: Vec<Suggestion>,
+    pub supplement: Option<SupplementInfo>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupplementInfo {
+    pub pw_order_id: String,
+    pub state: String,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -75,6 +84,9 @@ struct Row {
     mime_type: String,
     caption: String,
     download_status: String,
+    supplement_pw: Option<String>,
+    supplement_state: Option<String>,
+    supplement_error: Option<String>,
     sub_barcode: Option<String>,
     pw_order_id: Option<String>,
 }
@@ -85,11 +97,12 @@ pub async fn list(db: &SqlitePool, limit: u32, offset: u32) -> AppResult<(Vec<Al
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT m.account_id, m.chat_id, m.grouped_id, m.message_id, m.id, c.title AS chat_title,
                 m.message_date, m.mime_type, m.caption, m.download_status,
-                a.sub_barcode, a.pw_order_id
+                a.sub_barcode, a.pw_order_id, s.pw_order_id AS supplement_pw,s.state AS supplement_state,s.error AS supplement_error
          FROM telegram_media m
          JOIN telegram_chats c ON c.account_id = m.account_id AND c.chat_id = m.chat_id
          LEFT JOIN artwork_confirmations a ON a.media_id = m.id
-         WHERE m.download_status <> 'skipped'
+         LEFT JOIN supplement_media s ON s.media_id=m.id
+         WHERE m.download_status <> 'skipped' AND c.workflow='media' AND NOT EXISTS(SELECT 1 FROM packaging_results p WHERE p.media_id=m.id)
          ORDER BY m.message_date DESC, m.message_id DESC",
     )
     .fetch_all(db)
@@ -157,6 +170,11 @@ pub async fn list(db: &SqlitePool, limit: u32, offset: u32) -> AppResult<(Vec<Al
                             pw_order_id: r.pw_order_id.clone(),
                         }),
                         suggestions: suggestions.remove(&r.id).unwrap_or_default(),
+                        supplement: r.supplement_pw.as_ref().map(|pw| SupplementInfo {
+                            pw_order_id: pw.clone(),
+                            state: r.supplement_state.clone().unwrap_or_default(),
+                            error: r.supplement_error.clone(),
+                        }),
                     })
                     .collect(),
             }
@@ -189,14 +207,11 @@ async fn suggest(db: &SqlitePool, wanted: &[&str]) -> AppResult<HashMap<String, 
     for list in found.values_mut() {
         list.sort_by(|a, b| {
             let score = |s: &Suggestion| s.similarity.unwrap_or(f32::MIN);
-            a.words
-                .is_empty()
-                .cmp(&b.words.is_empty())
-                .then(
-                    b.detail_matches
-                        .unwrap_or(0)
-                        .cmp(&a.detail_matches.unwrap_or(0)),
-                )
+            crate::artwork::service::evidence_strength(b.detail_matches, &b.words)
+                .cmp(&crate::artwork::service::evidence_strength(
+                    a.detail_matches,
+                    &a.words,
+                ))
                 .then(score(b).total_cmp(&score(a)))
         });
         list.truncate(MAX_SUGGESTIONS);
@@ -208,6 +223,7 @@ async fn suggest(db: &SqlitePool, wanted: &[&str]) -> AppResult<HashMap<String, 
 /// order's suggestions is kept (none: it was not suggested), as the record of how good they are.
 pub async fn assign(db: &SqlitePool, sub_barcode: &str, media_ids: &[String]) -> AppResult<()> {
     let invalid = |what: &str| AppError::Validation(what.into());
+    ensure_not_supplement(db, media_ids).await?;
     let mut matching = Matching::load(db).await?;
     // Rank them as if still unanswered, or a file moving from another order is never found.
     for media in &mut matching.media {
@@ -233,7 +249,7 @@ pub async fn assign(db: &SqlitePool, sub_barcode: &str, media_ids: &[String]) ->
             "INSERT OR REPLACE INTO artwork_confirmations
                (media_id, sub_barcode, rank, similarity, model_version, pw_order_id)
              SELECT id, ?2, ?3, ?4, ?5, ?6 FROM telegram_media
-             WHERE id = ?1 AND download_status = 'completed'",
+             WHERE id = ?1 AND download_status = 'completed' AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=telegram_media.id)",
         )
         .bind(id)
         .bind(sub_barcode)
@@ -252,6 +268,7 @@ pub async fn assign(db: &SqlitePool, sub_barcode: &str, media_ids: &[String]) ->
 }
 
 pub async fn unassign(db: &SqlitePool, media_ids: &[String]) -> AppResult<()> {
+    ensure_not_supplement(db, media_ids).await?;
     let mut tx = db.begin().await?;
     for id in media_ids {
         sqlx::query("DELETE FROM artwork_confirmations WHERE media_id = ?")
@@ -260,5 +277,16 @@ pub async fn unassign(db: &SqlitePool, media_ids: &[String]) -> AppResult<()> {
             .await?;
     }
     tx.commit().await?;
+    Ok(())
+}
+
+async fn ensure_not_supplement(db: &SqlitePool, ids: &[String]) -> AppResult<()> {
+    let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM supplement_media WHERE media_id IN (SELECT value FROM json_each(?)))")
+        .bind(serde_json::json!(ids).to_string()).fetch_one(db).await?;
+    if exists {
+        return Err(AppError::Validation(
+            "Ảnh đang xử lý bổ sung; dùng Upload bổ sung để thử lại".into(),
+        ));
+    }
     Ok(())
 }

@@ -22,6 +22,7 @@ impl QueueRefresh {
     pub async fn run_once(&self) -> AppResult<()> {
         let config_file = self.config_file.clone();
         let secrets = self.secrets.clone();
+        let _pipeline = super::automation::PIPELINE.lock().await;
         // OS keychain access must not block Telegram's asynchronous network work.
         let configured = tokio::task::spawn_blocking(move || {
             let config = crate::config::store::load_or_init(&config_file)?;

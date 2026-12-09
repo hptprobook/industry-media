@@ -55,6 +55,7 @@ pub struct ChatListItem {
     pub username: Option<String>,
     pub protected: bool,
     pub monitored: bool,
+    pub workflow: String,
 }
 
 pub struct MediaMonitor {
@@ -167,10 +168,20 @@ impl MediaMonitor {
             .iter()
             .map(|c| c.chat_id)
             .collect();
+        let workflows: std::collections::HashMap<i64, String> =
+            store::monitored_chats(&self.db, account)
+                .await?
+                .into_iter()
+                .map(|c| (c.chat_id, c.workflow))
+                .collect();
         Ok(chats
             .into_iter()
             .map(|c| ChatListItem {
                 monitored: monitored.contains(&c.chat_id),
+                workflow: workflows
+                    .get(&c.chat_id)
+                    .cloned()
+                    .unwrap_or_else(|| "media".into()),
                 chat_id: c.chat_id.to_string(),
                 kind: c.kind,
                 title: c.title,

@@ -5,7 +5,6 @@
 //! Phase 02: Industry HTTPS client (`industry`), token session in the OS keychain.
 //! Phase 03–04: Telegram login, chat monitoring and media download (`telegram`).
 //! Phase 05: persistent job queue (`jobs`).
-//! Phase 06: barcode recognition of downloaded images (`recognition`).
 //! Phase 13: artwork matching suggestions for manual review (`artwork`).
 
 pub mod albums;
@@ -18,7 +17,7 @@ pub mod database;
 pub mod industry;
 pub mod jobs;
 pub mod monitoring;
-pub mod recognition;
+pub mod packaging;
 pub mod security;
 pub mod storage;
 pub mod telegram;
@@ -83,9 +82,6 @@ pub fn run() {
             commands::jobs_retry,
             commands::jobs_retry_failed,
             commands::jobs_set_paused,
-            commands::recognition_overview,
-            commands::recognition_list,
-            commands::recognition_evidence,
             commands::artwork_overview,
             commands::artwork_sync,
             commands::artwork_add_order,
@@ -100,6 +96,8 @@ pub fn run() {
             commands::library_thumbnail,
             commands::library_video,
             commands::album_list,
+            commands::supplement_check,
+            commands::supplement_upload,
             commands::album_assign,
             commands::album_unassign,
             commands::upload_dry_run,
@@ -108,6 +106,10 @@ pub fn run() {
             commands::order_media,
             commands::resend_approval,
             commands::library_delete,
+            commands::packaging_list,
+            commands::packaging_scan,
+            commands::packaging_upload,
+            commands::telegram_set_chat_workflow,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Industry Media desktop application")
@@ -133,6 +135,10 @@ fn setup(app: &mut tauri::App) -> AppResult<()> {
         resolver.app_log_dir().map_err(to_err)?,
     );
     paths.ensure_all()?;
+    // Left by builds that read barcodes: copies of pictures with the codes outlined.
+    let evidence = paths.data_dir.join("evidence");
+    let _ = std::fs::remove_dir_all(evidence.join("recognition"));
+    let _ = std::fs::remove_dir(evidence); // only succeeds when empty
 
     let config = config::store::load_or_init(&paths.config_file)?;
     let guard = monitoring::logging::init(&paths.logs_dir, config.log_level.as_filter());
@@ -147,6 +153,16 @@ fn setup(app: &mut tauri::App) -> AppResult<()> {
     );
 
     let db = tauri::async_runtime::block_on(database::open(&paths.database_file))?;
+    match resolver.resource_dir() {
+        Ok(dir) => artwork::ocr::set_model_dir(&dir),
+        Err(error) => tracing::warn!(%error, "cannot locate the installed resources"),
+    }
+    if let Err(error) = tauri::async_runtime::block_on(artwork::ocr::forget_text_of_older_engine(
+        &db,
+        &paths.data_dir,
+    )) {
+        tracing::warn!(%error, "cannot forget text read by an older OCR engine");
+    }
     tauri::async_runtime::block_on(audit::record(
         &db,
         audit::Actor::System,
@@ -193,17 +209,6 @@ fn setup(app: &mut tauri::App) -> AppResult<()> {
         }),
         1,
     );
-    // A changed concurrency applies from the next start.
-    let recognition_workers = config.recognition_concurrency as usize;
-    jobs.register(
-        Arc::new(recognition::RecognitionHandler::new(
-            db.clone(),
-            paths.media_original_dir.clone(),
-            paths.evidence_dir.clone(),
-            recognition_workers,
-        )),
-        recognition_workers,
-    );
     let http = Arc::new(industry::HttpTransport::new()?);
     let embedding = Arc::new(artwork::service::LocalFeatures::new());
     let fetcher = artwork::fetch::HttpFetcher::new()
@@ -219,12 +224,20 @@ fn setup(app: &mut tauri::App) -> AppResult<()> {
             fetcher: Arc::new(fetcher),
             embedding: embedding.clone(),
             reader: Arc::new(artwork::ocr::SystemTextReader),
+            app: app.handle().clone(),
+        }),
+        1,
+    );
+    jobs.register(
+        Arc::new(packaging::Handler {
+            app: app.handle().clone(),
+            config_file: paths.config_file.clone(),
+            db: db.clone(),
         }),
         1,
     );
     let jobs = Arc::new(jobs);
     let (m, j) = (monitor.clone(), jobs.clone());
-    let cleanup_evidence = paths.evidence_dir.clone();
     let cleanup_cache = paths.artwork_cache_dir.clone();
     let queue_refresh = artwork::refresh::QueueRefresh {
         db: db.clone(),
@@ -233,18 +246,6 @@ fn setup(app: &mut tauri::App) -> AppResult<()> {
         http: http.clone(),
         jobs: jobs.clone(),
     };
-    tauri::async_runtime::spawn(async move {
-        let started = async {
-            m.prepare().await?;
-            j.start().await?;
-            m.clone().start();
-            telegram::liked_cleanup::start(m, cleanup_evidence, cleanup_cache, queue_refresh);
-            AppResult::Ok(())
-        };
-        if let Err(e) = started.await {
-            tracing::error!(code = e.code(), "background workers did not start");
-        }
-    });
     app.manage(AppState {
         monitor,
         jobs,
@@ -255,6 +256,18 @@ fn setup(app: &mut tauri::App) -> AppResult<()> {
         telegram,
         http,
         started_at: std::time::Instant::now(),
+    });
+    tauri::async_runtime::spawn(async move {
+        let started = async {
+            m.prepare().await?;
+            j.start().await?;
+            m.clone().start();
+            telegram::liked_cleanup::start(m, cleanup_cache, queue_refresh);
+            AppResult::Ok(())
+        };
+        if let Err(e) = started.await {
+            tracing::error!(code = e.code(), "background workers did not start");
+        }
     });
     Ok(())
 }

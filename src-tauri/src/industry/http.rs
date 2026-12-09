@@ -618,6 +618,27 @@ impl IndustryClient for HttpIndustryClient {
         unwrap_envelope(decode(&bytes)?)
     }
 
+    async fn sync_media(
+        &self,
+        token: &AccessToken,
+        order_ids: &[String],
+    ) -> IndustryResult<SyncMediaResult> {
+        if order_ids.is_empty() || order_ids.len() > 100 {
+            return Err(IndustryError::InvalidInput(
+                "orderIds phải có 1..100 phần tử".into(),
+            ));
+        }
+        for id in order_ids {
+            validate_object_id(id)?;
+        }
+        let request = self
+            .request(Method::PUT, self.url(&["media", "sync-crm"]), Some(token))
+            .timeout(Duration::from_secs(180))
+            .json(&serde_json::json!({"orderIds":order_ids}));
+        let bytes = self.send_once("PUT /media/sync-crm", request).await?;
+        unwrap_envelope(decode(&bytes)?)
+    }
+
     async fn complete_media(
         &self,
         token: &AccessToken,

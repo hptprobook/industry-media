@@ -112,7 +112,6 @@ pub struct Deleted {
 
 pub struct Dirs<'a> {
     pub media: &'a Path,
-    pub evidence: &'a Path,
     /// Cached JPEG previews, by media id.
     pub thumbnail: &'a (dyn Fn(&str) -> std::path::PathBuf + Sync),
 }
@@ -146,16 +145,6 @@ async fn delete_marked(
             result.failed += 1;
             continue;
         }
-        let evidence: Option<String> = sqlx::query_scalar(
-            "SELECT evidence_path FROM recognition_scans
-             WHERE media_id = ? AND evidence_path IS NOT NULL",
-        )
-        .bind(id)
-        .fetch_optional(db)
-        .await?;
-        if let Some(path) = evidence.and_then(|e| safe_join(dirs.evidence, &e).ok()) {
-            remove(&path).await;
-        }
         let thumbnail = (dirs.thumbnail)(id);
         remove(&thumbnail).await;
         if let Some(cache) = thumbnail.parent() {
@@ -181,12 +170,11 @@ async fn forget(db: &SqlitePool, id: &str, reason: &str) -> AppResult<()> {
     .execute(&mut *tx)
     .await?;
     for sql in [
-        "DELETE FROM recognition_scans WHERE media_id = ?1",
         "DELETE FROM media_embeddings WHERE media_id = ?1",
         "DELETE FROM artwork_pair_scores WHERE media_id = ?1",
         "DELETE FROM media_texts WHERE media_id = ?1",
         "DELETE FROM artwork_confirmations WHERE media_id = ?1",
-        "DELETE FROM jobs WHERE idempotency_key IN ('download:' || ?1, 'recognition:' || ?1)",
+        "DELETE FROM jobs WHERE idempotency_key = 'download:' || ?1",
     ] {
         sqlx::query(sql).bind(id).execute(&mut *tx).await?;
     }

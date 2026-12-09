@@ -18,6 +18,29 @@ pub async fn update_config(
 ) -> AppResult<AppConfig> {
     let mut guard = state.config.write().await;
     let next = guard.apply(update)?;
+    // Hold this guard through the config write so a scan can never upload results to a new server.
+    let _server_change = if guard.industry_base_url != next.industry_base_url {
+        Some(
+            crate::artwork::automation::PIPELINE
+                .try_lock()
+                .map_err(|_| {
+                    crate::core::AppError::Validation(
+                        "Đợi đợt quét/upload dừng trước khi đổi server Industry".into(),
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
+    let _packaging_server = if guard.industry_base_url != next.industry_base_url {
+        Some(crate::packaging::LOCK.try_lock().map_err(|_| {
+            crate::core::AppError::Validation(
+                "Đợi lượt ảnh đóng gói dừng trước khi đổi server".into(),
+            )
+        })?)
+    } else {
+        None
+    };
     let changed = changed_fields(&guard, &next);
     if changed.is_empty() {
         return Ok(next);
@@ -29,6 +52,14 @@ pub async fn update_config(
         .map_err(|e| crate::core::AppError::Internal(e.to_string()))??;
     *guard = next.clone();
     drop(guard);
+    if next.auto_upload_enabled {
+        crate::artwork::sync::request_follow_up_sync(&state.db).await?;
+        state.jobs.wake();
+    }
+    if next.packaging_auto_upload_enabled {
+        crate::packaging::request(&state.db).await?;
+        state.jobs.wake();
+    }
     state.monitor.set_quota_mb(next.disk_quota_mb);
     state
         .jobs
@@ -59,8 +90,8 @@ fn changed_fields(a: &AppConfig, b: &AppConfig) -> Vec<&'static str> {
     if a.auto_upload_enabled != b.auto_upload_enabled {
         out.push("autoUploadEnabled");
     }
-    if a.recognition_concurrency != b.recognition_concurrency {
-        out.push("recognitionConcurrency");
+    if a.packaging_auto_upload_enabled != b.packaging_auto_upload_enabled {
+        out.push("packagingAutoUploadEnabled");
     }
     if a.video_concurrency != b.video_concurrency {
         out.push("videoConcurrency");

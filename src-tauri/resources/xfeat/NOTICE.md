@@ -14,4 +14,4 @@ Reproduction: scripts/prepare-xfeat.py in the application source.
 Source: https://github.com/DavideCatto/XFeat-ONNX/releases/tag/V1.0.0
 
 The application performs its own bounded-resolution preprocessing, descriptor normalization,
-mutual-nearest-neighbour matching, ambiguity filtering and deterministic geometric verification.
+learned LighterGlue matching and deterministic geometric verification. See ../lighterglue/NOTICE.md.

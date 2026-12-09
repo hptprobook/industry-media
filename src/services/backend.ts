@@ -1,6 +1,12 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type {
   AlbumPage,
+  SupplementInput,
+  SupplementPlan,
+  SupplementOutcome,
+  PackagingOverview,
+  PackagingManualInput,
+  PackagingManualResult,
   AppConfig,
   UploadApproval,
   UploadDryRun,
@@ -29,9 +35,6 @@ import type {
   JobListQuery,
   JobPage,
   QueueSummary,
-  RecognitionOverview,
-  ScanListQuery,
-  ScanPage,
   ArtworkOverview,
   ArtworkOrderPage,
   ArtworkConfirmAllInput,
@@ -77,6 +80,10 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 }
 
 export const backend = {
+  packagingList: (filter: string, limit: number, offset: number) => call<PackagingOverview>("packaging_list", { filter, limit, offset }),
+  packagingScan: (rescan = false) => call<boolean>("packaging_scan", { rescan }),
+  packagingUpload: (input: PackagingManualInput) => call<PackagingManualResult>("packaging_upload", { input }),
+  telegramSetChatWorkflow: (input: { chatId: string; workflow: "media" | "packaging" }) => call<null>("telegram_set_chat_workflow", input),
   libraryList: (query: LibraryQuery) => call<LibraryPage>("library_list", { query }),
   libraryIds: (kind: LibraryKind) => call<string[]>("library_ids", { kind }),
   libraryThumbnail: (mediaId: string) => call<string | null>("library_thumbnail", { mediaId }),
@@ -91,6 +98,8 @@ export const backend = {
   artworkReject: (input: ArtworkRejectInput) => call<null>("artwork_reject", { input }),
   artworkRestoreRejected: (subBarcode: string) => call<null>("artwork_restore_rejected", { subBarcode }),
   artworkConfirmAll: (input: ArtworkConfirmAllInput) => call<null>("artwork_confirm_all", { input }),
+  supplementCheck: (input: SupplementInput) => call<SupplementPlan>("supplement_check", { input }),
+  supplementUpload: (input: SupplementInput) => call<SupplementOutcome>("supplement_upload", { input }),
   albumList: (limit: number, offset: number) => call<AlbumPage>("album_list", { limit, offset }),
   albumAssign: (subBarcode: string, mediaIds: string[]) => call<null>("album_assign", { subBarcode, mediaIds }),
   albumUnassign: (mediaIds: string[]) => call<null>("album_unassign", { mediaIds }),
@@ -99,9 +108,6 @@ export const backend = {
   orderMedia: (pwOrderId: string) => call<OrderMedia>("order_media", { pwOrderId }),
   resendApproval: (pwOrderId: string) => call<UploadApproval>("resend_approval", { pwOrderId }),
   uploadOrder: (pwOrderId: string, mediaIds: string[]) => call<UploadOutcome>("upload_order", { pwOrderId, mediaIds }),
-  recognitionOverview: () => call<RecognitionOverview>("recognition_overview"),
-  recognitionList: (query: ScanListQuery) => call<ScanPage>("recognition_list", { query }),
-  recognitionEvidence: (mediaId: string) => call<string>("recognition_evidence", { mediaId }),
   healthCheck: () => call<HealthReport>("health_check"),
   getSystemInfo: () => call<SystemInfo>("get_system_info"),
   getAppPaths: () => call<AppPaths>("get_app_paths"),

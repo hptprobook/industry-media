@@ -1,3 +1,4 @@
+import { SupplementUpload } from "./SupplementUpload";
 import { useRef, useState } from "react";
 import {
   Button,
@@ -201,14 +202,14 @@ function AlbumCard({
             />
             <Button
               type="primary"
-              disabled={!order || picked.length === 0}
+              disabled={!order || picked.length === 0 || picked.some((file) => !!file.supplement)}
               loading={assign.isPending}
               onClick={() => save(order, mediaIds)}
             >
               Gán đơn
             </Button>
             <Button
-              disabled={assign.isPending || !picked.some((f) => f.assigned)}
+              disabled={assign.isPending || picked.some((file) => !!file.supplement) || !picked.some((f) => f.assigned)}
               onClick={() => save(undefined, mediaIds)}
             >
               Bỏ gán
@@ -229,6 +230,7 @@ function AlbumCard({
             ))}
           </Flex>
         )}
+        <SupplementUpload albumKey={album.key} mediaIds={mediaIds} disabled={assign.isPending} />
         <Flex gap={12} wrap>
           {album.files.map((file, i) => (
             <FileTile
@@ -299,6 +301,12 @@ function FileTile({
         File {number}
         {video && " · video"}
       </Checkbox>
+      {file.supplement && (
+        <>
+          <Tag color="gold">Bổ sung cho {file.supplement.pwOrderId} · {file.supplement.state === "uploaded" ? "Chờ đồng bộ CRM" : file.supplement.state === "synced" ? "Đã đồng bộ" : "Chưa gửi xong"}</Tag>
+          {file.supplement.error && <Typography.Text type="warning">{file.supplement.error}</Typography.Text>}
+        </>
+      )}
       {file.assigned && (
         <Tag color="success">Đơn {file.assigned.pwOrderId ?? "không mã"}</Tag>
       )}

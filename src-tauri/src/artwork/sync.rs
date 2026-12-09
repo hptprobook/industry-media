@@ -174,6 +174,11 @@ pub(super) async fn read_queue(
             if last {
                 break;
             }
+            if page_index == MAX_PAGES {
+                return Err(IndustryError::InvalidInput(
+                    "Danh sách đơn vượt giới hạn phân trang; chưa lấy đủ đơn".into(),
+                ));
+            }
         }
     }
     Ok(orders)
@@ -226,6 +231,12 @@ async fn with_views(
     .map_err(|_| Outcome::Retry("ARTWORK_CUTOUT_FAILED".into()))
 }
 
+async fn with_artwork_views(image: DynamicImage) -> Result<Vec<DynamicImage>, Outcome> {
+    tokio::task::spawn_blocking(move || cutout::artwork_views(image))
+        .await
+        .map_err(|_| Outcome::Retry("ARTWORK_CUTOUT_FAILED".into()))
+}
+
 /// Downloads, reads and embeds what is missing. A bad picture is recorded and does not stop the rest.
 pub(super) async fn index_pictures(
     db: &SqlitePool,
@@ -265,9 +276,15 @@ pub(super) async fn index_pictures(
         // Reuse cached artwork when changing feature models; keep already-read text.
         if item.text_read || !reader.available() {
             if let Some(sha) = &item.cached_sha {
-                if let Ok(bytes) = tokio::fs::read(thumb_path(cache_dir, sha)).await {
+                let full = full_artwork_path(cache_dir, sha);
+                let source = if full.is_file() {
+                    full
+                } else {
+                    thumb_path(cache_dir, sha)
+                };
+                if let Ok(bytes) = tokio::fs::read(source).await {
                     if let Some(image) = frames::decode(&bytes) {
-                        let views = with_views(vec![image], cutout::design_view).await?;
+                        let views = with_artwork_views(image).await?;
                         match embedding
                             .cache_and_embed(views, cache_dir, &format!("art:{sha}"))
                             .await
@@ -314,14 +331,14 @@ pub(super) async fn index_pictures(
         }
         // The full download is read, not the thumbnail: small lettering matters.
         if reader.available() {
-            match reader.read(vec![image.clone()]).await {
+            match reader.read_artwork(vec![image.clone()]).await {
                 Ok(text) => store::save_artwork_text(db, &sha, &text)
                     .await
                     .map_err(local)?,
                 Err(e) => tracing::warn!(code = e.code(), "artwork text not read"),
             }
         }
-        let pictures = with_views(vec![image], cutout::design_view).await?;
+        let pictures = with_artwork_views(image).await?;
         match embedding
             .cache_and_embed(pictures, cache_dir, &format!("art:{sha}"))
             .await
@@ -500,6 +517,7 @@ pub struct ArtworkSyncHandler {
     pub fetcher: Arc<dyn Fetcher>,
     pub embedding: Arc<dyn Embedding>,
     pub reader: Arc<dyn TextReader>,
+    pub app: tauri::AppHandle,
 }
 
 /// Process each pending media once, publishing OCR and image results immediately. In particular,
@@ -599,7 +617,7 @@ async fn process_media(
 }
 
 impl ArtworkSyncHandler {
-    async fn sync(&self, progress: &Progress) -> Result<(), Outcome> {
+    async fn sync(&self, progress: &Progress, automatic: bool) -> Result<(), Outcome> {
         let fail = |code: &str| Outcome::Fail(code.into());
         let config =
             crate::config::store::load_or_init(&self.config_file).map_err(|e| fail(e.code()))?;
@@ -640,9 +658,16 @@ impl ArtworkSyncHandler {
             progress,
         )
         .await?;
-        if let Err(error) =
+        let detail = if automatic {
+            super::detail_cache::index_all(&self.db, &self.cache_dir, &self.media_dir).await
+        } else {
             super::detail_cache::index(&self.db, &self.cache_dir, &self.media_dir).await
-        {
+        };
+        if let Err(error) = detail {
+            if automatic {
+                tracing::warn!(%error, "full matching failed; batch upload blocked");
+                return Err(Outcome::Retry("ARTWORK_FULL_SCAN_FAILED".into()));
+            }
             // Optional evidence must not hide baseline matches or fail the entire sync.
             tracing::warn!(%error, "detail matching unavailable; baseline retained");
         }
@@ -657,9 +682,49 @@ impl JobHandler for ArtworkSyncHandler {
     }
 
     async fn run(&self, _job: &Job, progress: &Progress) -> Outcome {
-        match self.sync(progress).await {
-            Ok(()) => Outcome::Done,
-            Err(outcome) => outcome,
+        use tauri::Manager;
+        let _pipeline = super::automation::PIPELINE.lock().await;
+        let state = self.app.state::<crate::core::AppState>();
+        let automatic = super::automation::enabled(&state).await;
+        let _status = super::automation::RunGuard::new(automatic);
+        if automatic {
+            match super::automation::work_pending(&self.db).await {
+                Ok(true) => return super::automation::defer(),
+                Err(error) => return Outcome::Fail(error.code().into()),
+                Ok(false) => {}
+            }
+            super::automation::set_phase("scanning", None);
         }
+        let before = match super::automation::downloaded_ids(&self.db).await {
+            Ok(ids) => ids,
+            Err(error) => return Outcome::Fail(error.code().into()),
+        };
+        if let Err(outcome) = self.sync(progress, automatic).await {
+            if automatic {
+                super::automation::set_phase(
+                    "error",
+                    Some("Quét chưa hoàn tất; chưa upload đợt này".into()),
+                );
+            }
+            return outcome;
+        }
+        if automatic && super::automation::enabled(&state).await {
+            match super::automation::after_scan(
+                &self.db,
+                &before,
+                super::automation::finish(&state, &before),
+            )
+            .await
+            {
+                Ok(false) => return super::automation::defer(),
+                Ok(true) => {}
+                Err(error) => {
+                    super::automation::set_phase("error", Some(error.to_string()));
+                    // Once effects can have started, never retry without a new full scan.
+                    return Outcome::Fail(error.code().into());
+                }
+            }
+        }
+        Outcome::Done
     }
 }

@@ -12,10 +12,10 @@ Mỗi phase phải có acceptance criteria, tests và tài liệu. Không bắt 
 | 06 | Image Barcode Recognition | ✅ Code + test; đã build release macOS, đọc được ảnh tem mẫu; chưa đo đầy đủ trên tem sản phẩm thật |
 | 07 | Video Barcode Recognition (FFmpeg) | ⏳ |
 | 08 | Album Aggregation & Order Mapping | 🔶 Gom album, gán/bỏ gán đơn và thêm media cùng nhóm ngay tại So artwork; đã test/build macOS; chưa tự gán bằng barcode |
-| 09 | Industry Upload Integration & Dry Run | 🔶 Upload tay + Pending Approval + 👍, dọn local và tự lấy đơn; đã test/build macOS; chưa kiểm chứng upload bản mới trên server thật |
+| 09 | Industry Upload Integration & Dry Run | 🔶 Upload tay + tự động theo đợt sau toàn bộ quét, Pending Approval + 👍 và dọn local; chế độ tự động mới chưa build/chưa thử server thật |
 | 10 | Media Processing | ⏳ Chưa có pipeline chuẩn hóa/nén file upload; tách nền phục vụ so ảnh đã có tại Phase 13 |
 | 11 | Manual Review Center | 🔶 Có chọn/xem lại media tại đơn và hộp upload; chưa có trung tâm review chuyên biệt |
-| 12 | OCR | 🔶 macOS dùng Vision; Windows/Linux đã tích hợp ocrs Latin/English, model đi kèm; đã test inference; chờ build và kiểm chứng Windows thật |
+| 12 | OCR | 🔶 macOS dùng Vision; Windows/Linux dùng PP-OCRv6 medium đi kèm bộ cài; đã test trên ảnh mẫu tại máy macOS; chờ build và kiểm chứng Windows thật |
 | 13 | Artwork Synchronization & XFeat Matching (làm trước 07–12) | 🔶 XFeat-only + OCR, đã bỏ DINOv2/Candle; có tách nền portable; chất lượng trên đơn thật chưa đo đầy đủ |
 | 14 | Hybrid Recognition | ⏳ Chưa ghép đầy đủ barcode + OCR + XFeat; hiện ưu tiên OCR rồi XFeat fallback |
 | 15 | System Tray, Background & Monitoring | 🔶 Có worker nền khi app mở, tự kiểm tra like/lấy đơn; chưa có tray hoặc tự khởi động cùng OS |
@@ -40,3 +40,19 @@ Mỗi phase phải có acceptance criteria, tests và tài liệu. Không bắt 
 ## Đầu vào cần cho Phase 02
 
 Xem mục "Phase 02 prerequisites" trong [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#phase-02-prerequisites).
+
+## Ảnh đóng gói theo OrderID — 2026-12-09
+
+Đã thêm workflow group Telegram, trang/công tắc riêng, OCR có tọa độ, quét hết lượt trước upload, tra đúng mã ở Đóng gói/Vận chuyển và giữ album lỗi để upload thủ công. Chỉ ảnh, giữ nguyên trạng thái đơn; không dùng artwork/Pending Approval. Đã qua test local/mock và 4 ảnh mẫu trên cả Vision macOS lẫn OCR portable (chạy tại máy phát triển); chưa build phát hành hoặc upload server thật.
+
+## Artwork nhiều mẫu trên cùng sheet — 2026-12-09
+
+Thêm phân vùng theo khoảng trống cho sheet nền phẳng, giữ nền từng vùng và original/cutout. Mỗi vùng có ngân sách frame riêng; bump cache XFeat v3 và ưu tiên artwork đầy đủ khi quét lại. Ca con mực nhận khớp ở cả ảnh gốc và JPEG cache;4ảnh không liên quan đều bị từ chối;175test Rust đã qua. Chưa build phát hành.
+
+## Bổ sung ảnh còn sót — 2026-12-09
+
+Album có tìm mã đơn ngoài queue và upload bổ sung ảnh sau Media/QC Pass, giữ trạng thái và ảnh cũ. Có fingerprint trước gửi, receipt/reconcile, đồng bộ CRM bằng sync-crm giữ status, retry và dọn đúng ảnh thành công. Đã qua test local/mock; chưa build/cài hoặc upload server thật.
+
+## Ưu tiên đơn có điểm media cao hơn — 2026-12-09
+
+Dùng chung cách xếp điểm cho Media, Album và auto-assign: điểm hình học verified cao hơn thắng; OCR-only là fallback. Xét từng media độc lập trên toàn queue, giữ gán hiện có/rejection, giữ hòa giữa các đơn khác nhau để xử lý tay. Không đổi ngưỡng xác nhận hay điều kiện upload.

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-telegram-set-chat-workflow"
+description = "Enables the telegram_set_chat_workflow command without any pre-configured scope."
+commands.allow = ["telegram_set_chat_workflow"]
+
+[[permission]]
+identifier = "deny-telegram-set-chat-workflow"
+description = "Denies the telegram_set_chat_workflow command without any pre-configured scope."
+commands.deny = ["telegram_set_chat_workflow"]

@@ -3,8 +3,8 @@
 Ứng dụng desktop local-first (Tauri 2 + Rust + React) để tự động thu thập ảnh/video Media từ Telegram,
 nhận diện đơn hàng và upload vào hệ thống Industry qua HTTPS.
 
-> **Trạng thái: Phase 06 và 13.** Đã có Telegram, hàng đợi, đọc barcode trên ảnh và gợi ý đơn theo artwork;
-> chưa tự gán đơn và chưa upload.
+> **Trạng thái:** đã có Telegram, OCR/XFeat, gán đơn, upload và Pending Approval.
+> Có chế độ tự động theo đợt: quét toàn bộ xong mới gán và upload; chưa kiểm chứng chế độ này trên server thật.
 > Xem [ROADMAP.md](ROADMAP.md).
 
 ## Có gì ở Phase 01
@@ -13,7 +13,7 @@ nhận diện đơn hàng và upload vào hệ thống Industry qua HTTPS.
 - Rust core: quản lý thư mục dữ liệu theo OS, cấu hình (`config.json`) có validation, SQLite + migrations
   (WAL, foreign keys, busy timeout), structured logging JSON xoay vòng theo ngày, audit trail, abstraction
   kho bảo mật (OS keychain), lệnh health / system info.
-- Mặc định an toàn: **dry-run bật**, **auto-upload tắt** (và không thể bật cho tới Phase 09).
+- Mặc định an toàn: **dry-run bật**, **auto-upload tắt**. Bật tại trang Media khi cần chạy tự động.
 
 ## Telegram (Phase 03–04)
 
@@ -28,18 +28,13 @@ lưu trong SQLite nên còn nguyên sau khi tắt ứng dụng.
 Tin đã có người like 👍 thì không tải (like một ảnh tính cho cả album). App kiểm tra lúc đọc tin và lúc tải.
 Khi app đang mở và Telegram đã đăng nhập, tác vụ nền còn tự kiểm tra lại media trong các group đang theo dõi,
 nghỉ 2 phút giữa các lượt. Ảnh/video đã tải mà sau đó được like sẽ tự bị xoá khỏi thư viện local,
-kể cả media đã xác nhận đơn, cùng thumbnail và kết quả nhận diện/so ảnh. Một tin được like thì dọn cả album.
+kể cả media đã xác nhận đơn, cùng thumbnail và kết quả so ảnh. Một tin được like thì dọn cả album.
 Tin nhắn và media trên Telegram vẫn giữ nguyên. Media đã dọn không được tải lại khi đồng bộ lịch sử.
 Lỗi mạng/tin không còn đọc được không được xem là like; FLOOD_WAIT được tôn trọng và file xoá lỗi được thử lại.
 
-## Nhận diện (Phase 06)
-
-Ảnh đã tải được tự quét barcode ngay trên máy. Trang **Nhận diện** hiển thị mã đọc được, ảnh bằng chứng
-và thời gian quét. Chưa đối chiếu đơn hàng Industry, chưa quét video.
-
 ## So artwork (Phase 13)
 
-1. Model XFeat được đóng kèm trong app; không cần tải model hoặc cài Python. Video cần FFmpeg (bộ cài Windows đã kèm sẵn; macOS/Linux phải tự cài).
+1. Model XFeat và LighterGlue được đóng kèm trong app; không cần tải model hoặc cài Python. Video cần FFmpeg (bộ cài Windows đã kèm sẵn; macOS/Linux phải tự cài).
 2. Trang **Cài đặt**: nhập địa chỉ server Industry và đăng nhập.
 3. Trang **So artwork**: bấm *Lấy đơn và so ảnh*. App đọc chữ và trích đặc trưng XFeat trên ảnh,
    bản tách nền và các frame video. Ảnh gốc luôn được giữ để so; macOS ưu tiên Vision khi tách nền,
@@ -50,10 +45,10 @@ và thời gian quét. Chưa đối chiếu đơn hàng Industry, chưa quét vi
 5. Đơn có ứng viên được đưa lên trước. Có thể lấy một đơn ở trạng thái bất kỳ bằng ô *Lấy một đơn theo mã*.
    Media tải về sau lượt quét được phân tích ở lượt tiếp theo.
 
-App dùng XFeat-only, không nạp hoặc chạy DINOv2. Lượt đầu sau cập nhật cần lập cache XFeat mới;
+App dùng XFeat + LighterGlue trên CPU, không nạp hoặc chạy DINOv2. LighterGlue ghép các điểm trước bước kiểm tra hình học; giới hạn vẫn là 512px/192 điểm. Lượt đầu sau cập nhật cần lập cache mới;
 artwork thumbnail và OCR đã có được dùng lại khi có thể. Các lựa chọn xác nhận được giữ.
 Cache cũ không bị xoá. Model Windows và chất lượng trên đơn thật chưa được đo đầy đủ.
-Chi tiết thuật toán/cache: [ADR 0012](docs/adr/0012-xfeat-only.md).
+Chi tiết thuật toán/cache: [ADR 0016](docs/adr/0016-lighterglue.md) (kế thừa [ADR 0012](docs/adr/0012-xfeat-only.md)).
 
 App tự lấy lại đơn chờ Media cùng lúc bắt đầu lượt kiểm tra like Telegram, nghỉ 2 phút giữa các lượt.
 Hai việc chạy song song: Telegram bị FLOOD_WAIT hoặc mất kết nối không chặn việc lấy đơn Industry.
@@ -67,18 +62,24 @@ Trong "So artwork", bấm **Nhầm, không phải đơn này** trên một ảnh
 ## Ảnh & video
 
 Trang **Ảnh & video** liệt kê file đã tải, lọc theo ảnh/video, xoá một hoặc nhiều. Video có nút play, bấm để xem trong app (tối đa 200 MB). Xoá là xoá hẳn file trên
-máy cùng kết quả nhận diện, chữ đã đọc và xác nhận đơn của nó; app không tải lại, tin nhắn trên Telegram giữ nguyên.
+máy cùng kết quả so ảnh, chữ đã đọc và xác nhận đơn của nó; app không tải lại, tin nhắn trên Telegram giữ nguyên.
 Media có 👍 cũng được tự dọn theo cơ chế nền bên trên, không cần mở trang thư viện hoặc bấm xoá.
 
 ## Album (Phase 08)
 
 Trang **Album** gom ảnh/video đã tải theo đúng nhóm gửi trên Telegram (`grouped_id`), mới nhất trước, 10 album
 một trang; tin nhắn không thuộc nhóm là một album riêng. Chọn file rồi *Gán đơn* hoặc *Bỏ gán*, hoặc bấm nút
-gán nhanh các file có cùng gợi ý đầu. App không tự gán và không lan mã đơn sang file khác trong album (một nhóm
+gán nhanh các file có cùng gợi ý đầu. Khi tắt tự động, app không tự gán; không lan mã đơn sang file khác trong album (một nhóm
 có thể chứa sản phẩm của nhiều đơn). Lựa chọn dùng chung với trang **So artwork** và chỉ lưu trên máy: chưa
 upload, không đổi gì trên Industry hay Telegram.
 
 ## Upload (Phase 09)
+
+Mỗi đơn bắt buộc **ít nhất 1 ảnh + 1 video** mới được upload và gửi Pending Approval, áp dụng cả upload tay,
+tự động và gửi lại duyệt. Đơn thường tính file được chọn cùng media đã có trên Industry; đơn QC thay media
+không tính media cũ sẽ bị xóa. Thiếu một loại thì giữ cả đơn, không upload, không chuyển trạng thái/xóa media QC.
+Trước Pending Approval, app đọc lại media thực tế trên Industry; video chưa upload ở local không được tính.
+Media trên Industry chưa rõ MIME type không được dùng làm bằng chứng đủ ảnh/video.
 
 Trang **Upload** gom các file đã gán theo **mã đơn**.
 
@@ -97,7 +98,29 @@ Không cần sang trang Album hay Upload: ở **So artwork**, sau khi chọn ả
 - Nếu Pending Approval chưa xác nhận, trang Upload giữ một mục gửi lại không có ảnh/video local. Nếu xoá file local lỗi, file đó vẫn hiện và được thử dọn lại ở lần kiểm tra sau.
 - Album chỉ được 👍 khi mọi ảnh/video trong đó đã upload vào đơn được duyệt, hoặc đã bị bạn xóa trong app. File chưa tải được hoặc app chưa thấy cũng tính là còn chờ.
 - Không 👍 khi đơn chưa được xác nhận Pending Approval, chat không còn theo dõi, hoặc Telegram đang lỗi / FLOOD_WAIT. Lỗi like không làm hỏng upload; *Gửi lại Pending Approval* sẽ thử like lại.
-- Không có auto-upload.
+- Có chế độ tự động theo đợt bên dưới; mặc định tắt.
+
+### Tự động quét hết rồi upload
+
+Bật công tắc **Tự động quét hết rồi upload** tại trang **Media** (bật cũng tắt dry-run). App chạy trong Rust,
+không phụ thuộc trang đang mở. Mỗi vòng tự lấy đơn, đợi các job tải hiện tại hoàn tất, đọc chữ và trích XFeat,
+đối chiếu geometry toàn bộ ứng viên (kể cả OCR, không giới hạn top 8/shortlist), rồi mới gán và chốt danh sách upload.
+Nếu có media tải xong trong lúc quét, phải quét bù trước khi upload. Media đến sau khi chốt danh sách để vòng sau.
+
+Mỗi file chưa gán được xét trên toàn bộ các đơn trong hàng chờ: ưu tiên số điểm khớp hình học đã xác minh cao nhất. Chỉ khi không có điểm hình học mới dùng lượng chữ trùng; chữ không phá hòa giữa hai đơn có cùng điểm hình học.
+Bằng chứng cao nhất ngang nhau giữa các đơn, không khớp, hoặc file đã báo nhầm thì không tự chọn đơn đó.
+Xác nhận có sẵn được giữ. Không lan gán sang cả album; đơn lấy thủ công ngoài danh sách chờ không được tự upload.
+Chưa có hiệu chỉnh điểm thành xác suất đúng, cũng chưa có ngưỡng tự động riêng được đo trên dữ liệu thật.
+
+Sau khi quét xong hết, app upload từng đơn, kiểm tra lại media trùng/quyền/trạng thái, gửi Pending Approval,
+like và dọn local qua cùng luồng upload tay. Đơn QC Lỗi cũng dùng luồng thay media cũ đã mô tả bên dưới.
+File trùng chỉ theo dung lượng hoặc bị chặn giữ nguyên để xem lại. Lỗi một đơn được ghi lại, tiếp tục đơn kế tiếp.
+Nếu quét thiếu/lỗi artwork, OCR, XFeat hoặc geometry, chưa upload cả đợt; sửa lỗi/xóa file lỗi rồi chạy lại.
+Tắt tự động dừng trước đơn kế tiếp, để đơn đang gửi hoàn tất. Upload tay bị chặn khi bật tự động.
+
+Trạng thái và số đơn/file hiện ngay trên trang Media. Nhật ký giữ quyết định gán và kết quả từng đợt.
+Hủy/timeout/đóng app không tiếp tục gửi từ kết quả dở dang: lượt tiếp theo quét lại trước và reconcile file đã nhận.
+Không build hoặc chạy upload thật để kiểm chứng phần tự động trong quá trình phát triển này.
 
 ### Đơn QC Lỗi
 
@@ -161,7 +184,7 @@ Thư mục lấy từ Tauri path resolver theo identifier `io.lencraft.industry-
 | Windows | `%APPDATA%\io.lencraft.industry-media\` | `%LOCALAPPDATA%\io.lencraft.industry-media\logs\` |
 
 Trong data dir: `config.json`, `db/app.sqlite`, `sessions/` (0700), `media/original`, `media/processed`,
-`evidence/`, `models/`. Cache dir: `artwork/`, `tmp/`. Đường dẫn thực tế hiển thị ở trang Tổng quan.
+`models/`. Cache dir: `artwork/`, `tmp/`. Đường dẫn thực tế hiển thị ở trang Tổng quan.
 
 ## Tài liệu
 
@@ -171,4 +194,31 @@ Trong data dir: `config.json`, `db/app.sqlite`, `sessions/` (0700), `media/origi
 
 ## Bản cài Windows
 
-GitHub Actions (`.github/workflows/windows.yml`) build file cài NSIS khi push lên `main` (trừ khi chỉ đổi tài liệu), hoặc bấm *Run workflow*. Tải file `.exe` ở [Releases](https://github.com/hptprobook/industry-media/releases/latest) (không cần đăng nhập), hoặc ở trang lần chạy, mục *Artifacts* → `industry-media-windows`. File chưa ký số. Bản Windows tích hợp ocrs để đọc chữ Latin/English bằng model đóng gói sẵn, không cần Python hoặc tải model lần đầu. macOS vẫn dùng Vision. Chưa kiểm chứng OCR trên máy Windows thật; bộ cài kèm sẵn FFmpeg bản LGPL (`ffmpeg/NOTICE.md` trong thư mục cài), không cần cài thêm hay chỉnh `PATH`.
+GitHub Actions (`.github/workflows/windows.yml`) build file cài NSIS khi push lên `main` (trừ khi chỉ đổi tài liệu), hoặc bấm *Run workflow*. Tải file `.exe` ở [Releases](https://github.com/hptprobook/industry-media/releases/latest) (không cần đăng nhập), hoặc ở trang lần chạy, mục *Artifacts* → `industry-media-windows`. File chưa ký số. Bản Windows đọc chữ bằng PP-OCRv6 medium (PaddleOCR) đóng gói sẵn trong bộ cài, không cần Python hoặc tải model lần đầu; macOS vẫn dùng Vision. Model nặng 139 MB và không nằm trong git: trước khi chạy `cargo test` (mọi hệ điều hành) hoặc build trên Windows/Linux, chạy `node scripts/fetch-ocr-models.mjs`. Chưa kiểm chứng OCR trên máy Windows thật; bộ cài kèm sẵn FFmpeg bản LGPL (`ffmpeg/NOTICE.md` trong thư mục cài), không cần cài thêm hay chỉnh `PATH`.
+
+## Ảnh đóng gói theo OrderID
+
+1. Tại **Telegram**, bật theo dõi group và chọn **Xử lý ảnh → Ảnh đóng gói**.
+2. Đăng nhập Industry, mở **Ảnh đóng gói**, bật **Tự động đọc OrderID và upload**.
+3. App chờ tải xong ảnh, quét toàn bộ lượt rồi mới upload. Chỉ nhận mã ở dòng OrderID và tìm đúng mã đơn thuộc Đóng gói/Vận chuyển. Chỉ cần ảnh; không yêu cầu video, không gọi Pending Approval và giữ nguyên trạng thái đơn.
+4. Ảnh thiếu mã, mã mơ hồ, không tìm thấy đơn, sai trạng thái hoặc upload lỗi được giữ theo album Telegram tại **Cần xử lý**. Chọn ảnh, nhập mã đơn rồi bấm **Upload ảnh đã chọn**; upload thủ công vẫn kiểm tra trạng thái đơn. **Quét lại** đọc lại các ảnh chưa upload.
+
+Công tắc độc lập với tự động Media/artwork. Bật công tắc đồng thời tắt chế độ chỉ kiểm tra (dry run); cần URL và phiên đăng nhập Industry hợp lệ. Worker kiểm tra khoảng mỗi 30 giây khi app đang mở. Tắt công tắc dừng trước ảnh kế tiếp; request đã gửi có thể hoàn tất. App đối chiếu tên file theo SHA-256 để tránh gửi trùng khi thử lại. Ảnh local được giữ cả sau upload và không bị dọn theo reaction 👍 của luồng Media; có thể xoá tại Thư viện.
+
+Bốn ảnh mẫu đọc đúng 4/4 bằng Vision macOS và bằng PP-OCRv6 dùng cho Windows/Linux chạy trên máy phát triển. Khi nhãn nhỏ bị bỏ sót, app phóng dải quanh dòng mã để đọc lại và vẫn từ chối mã mơ hồ. Chưa kiểm tra upload lên server thật hoặc chạy chức năng này trên máy Windows thật.
+
+## Artwork có nhiều mẫu trên một tấm
+
+App giữ ảnh gốc và bản tách nền, đồng thời tách tối đa bốn vùng thiết kế khi nhận diện được nền phẳng và khoảng trống rõ giữa các mẫu. Mỗi vùng giữ nền gốc để so với thành phẩm. Các vùng mới vẫn phải qua kiểm tra điểm khớp hình học như trước.
+
+Phiên bản cache XFeat mới sẽ tính lại artwork/media từ dữ liệu đang có khi đồng bộ/quét ở bản app mới. Bản artwork đầy đủ trong cache được ưu tiên hơn thumbnail. Sheet không có khoảng trống đủ rõ vẫn được so bằng ảnh gốc; không đảm bảo mọi bố cục đều tách được.
+
+## Bổ sung ảnh còn sót sau Media / QC Pass
+
+Tại **Album**, chọn các ảnh còn sót, nhập mã trong **Bổ sung ảnh còn sót**, bấm **Tìm đơn để bổ sung** để xem đúng mã/trạng thái và số media đã có, rồi bấm **Upload bổ sung**. Tìm được cả đơn đã rời hàng chờ Media; cần đăng nhập Telegram/Industry và quyền upload, tắt tự động Media và dry-run trước khi gửi tay.
+
+Chức năng bổ sung yêu cầu1–10ảnh trong đúng một album và đơn đã có media trên Industry. Chỉ thêm ảnh đã chọn, giữ media cũ và trạng thái Industry/CRM, không cần chọn thêm video. Đơn QC Lỗi dùng luồng xử lý QC riêng; đơn chưa có media dùng upload Media lần đầu.
+
+Ảnh đã có tên hash trên đơn sẽ được đối chiếu để tránh gửi lại. Khi đồng bộ CRM lỗi hoặc phản hồi upload chưa rõ, giữ ảnh và biên nhận trong album để thử lại. Ảnh được bổ sung chỉ dọn local sau khi xác nhận đồng bộ CRM, không like cả album; các ảnh chưa chọn vẫn giữ nguyên. Nếu mã đơn/server/file thay đổi sau bước tìm, app yêu cầu tìm lại trước khi gửi.
+
+Khi nhiều media cùng khớp nhiều đơn, từng media được chọn đích riêng; không gán toàn bộ album theo điểm của một ảnh. Điểm cao nhất bằng nhau giữa các mã đơn khác nhau thì giữ lại để xem thủ công. Gán tay/confirmation đã có và các lựa chọn “Nhầm” vẫn được giữ. Thứ tự gợi ý tại Media và Album dùng chung cách ưu tiên điểm này.

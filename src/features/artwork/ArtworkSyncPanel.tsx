@@ -1,11 +1,12 @@
-import { useState } from "react";
-import { Button, Card, Flex, Input, Skeleton, Tag } from "antd";
+import { useEffect, useState } from "react";
+import { Button, Card, Flex, Input, Skeleton, Tag, Switch, Typography } from "antd";
 import {
   SyncOutlined,
   CaretRightOutlined,
   PauseOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
+import { useQueryClient } from "@tanstack/react-query";
 import { MetricGrid } from "../../components/MetricGrid";
 import { Notify } from "../../components/Notify";
 import { ProgressPanel } from "../../components/ProgressPanel";
@@ -14,8 +15,11 @@ import {
   useArtworkAddOrder,
   useArtworkOverview,
   useArtworkSync,
+  useConfig,
+  useUpdateConfig,
   useJobsOverview,
   useSetQueuePaused,
+  refreshAfterUpload,
 } from "../../hooks/queries";
 import { artworkError } from "./artworkLabels";
 
@@ -23,6 +27,16 @@ export function ArtworkSyncPanel() {
   const [code, setCode] = useState("");
   const { data, error, isLoading } = useArtworkOverview();
   const sync = useArtworkSync();
+  const config = useConfig();
+  const updateConfig = useUpdateConfig();
+  const automation = data?.automation;
+  const automatic = config.data?.autoUploadEnabled ?? false;
+  const client = useQueryClient();
+  const phase = automation?.phase;
+  const finished = automation?.finishedOrders;
+  useEffect(() => {
+    if (phase === "uploading" || phase === "done") void refreshAfterUpload(client);
+  }, [client, phase, finished]);
   const add = useArtworkAddOrder();
   const pause = useSetQueuePaused();
   const queue = useJobsOverview().data?.find(
@@ -88,6 +102,39 @@ export function ArtworkSyncPanel() {
           }
         />
       </div>
+      <Flex vertical gap={8} style={{ marginTop: 12, marginBottom: 12 }}>
+        <Flex gap={8} align="center" wrap>
+          <Switch
+            aria-label="Tự động quét và upload theo đợt"
+            checked={automatic}
+            loading={updateConfig.isPending}
+            disabled={!config.data}
+            onChange={(checked) => updateConfig.mutate({
+              autoUploadEnabled: checked,
+              ...(checked && { dryRun: false }),
+            })}
+          />
+          <Typography.Text strong>Tự động quét hết rồi upload</Typography.Text>
+          {automatic && <Tag color="processing">{({
+            waiting: "Chờ tải xong", scanning: "Đang quét toàn bộ", assigning: "Đang gán đơn",
+            uploading: "Đang upload", done: "Xong đợt", error: "Lỗi, chưa hoàn tất", stopped: "Đã dừng",
+          } as Record<string, string>)[automation?.phase ?? ""] ?? "Chờ bắt đầu"}</Tag>}
+        </Flex>
+        <Typography.Text type="secondary">
+          Quét và so toàn bộ xong mới tự gán, upload lần lượt, gửi Pending Approval và like Telegram.
+          Mỗi đơn phải đủ ít nhất 1 ảnh và 1 video. Đơn QC Lỗi sẽ thay media cũ như upload tay. Tắt tự động sẽ dừng trước đơn tiếp theo.
+        </Typography.Text>
+        {automation && automation.phase && <Typography.Text>
+          Đã xử lý {automation.finishedOrders}/{automation.plannedOrders} đơn · Upload {automation.uploadedFiles} file
+          {automation.currentOrder ? ` · Đơn ${automation.currentOrder}` : ""}
+          {automation.failedOrders > 0 ? ` · ${automation.failedOrders} đơn lỗi/cần xem` : ""}
+          {automation.unmatchedFiles > 0 ? ` · ${automation.unmatchedFiles} file chưa khớp` : ""}
+          {automation.ambiguousFiles > 0 ? ` · ${automation.ambiguousFiles} file khớp nhiều đơn` : ""}
+        </Typography.Text>}
+        {automation?.message && <Typography.Text type="secondary">{automation.message}</Typography.Text>}
+      </Flex>
+      {config.error && <QueryError error={config.error} title="Không đọc được cấu hình tự động" />}
+      {updateConfig.error && <QueryError error={updateConfig.error} title="Không đổi được chế độ tự động" />}
       {isLoading && <Skeleton active paragraph={{ rows: 1 }} title={false} />}
       {error && (
         <QueryError error={error} title="Không đọc được số liệu artwork" />

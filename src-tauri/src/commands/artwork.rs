@@ -25,6 +25,7 @@ pub struct ArtworkOverview {
     pub sync_error: Option<String>,
     pub counts: Counts,
     pub errors: Vec<(String, i64)>,
+    pub automation: crate::artwork::automation::BatchStatus,
 }
 
 #[tauri::command]
@@ -46,6 +47,7 @@ pub async fn artwork_overview(state: State<'_, AppState>) -> AppResult<ArtworkOv
         sync_error: last.and_then(|(_, error)| error),
         counts: store::counts(&state.db).await?,
         errors: store::error_codes(&state.db).await?,
+        automation: crate::artwork::automation::status(),
     })
 }
 

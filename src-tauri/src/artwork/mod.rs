@@ -3,10 +3,12 @@
 //!
 //! A similarity is a ranking value, not a probability, and never decides an order on its own.
 
+pub mod automation;
 pub mod cutout;
 pub mod detail_cache;
 pub mod fetch;
 pub mod frames;
+mod lighterglue;
 pub mod local_features;
 pub mod matching;
 pub mod ocr;

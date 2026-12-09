@@ -132,6 +132,18 @@ impl DownloadHandler {
                 .map_err(local)?;
             return Ok(Outcome::Done);
         }
+        if item.workflow == "packaging" && !item.mime_type.starts_with("image/") {
+            store::mirror_job(
+                db,
+                &id,
+                "skipped",
+                job.attempts,
+                Some("PACKAGING_PHOTOS_ONLY"),
+            )
+            .await
+            .map_err(local)?;
+            return Ok(Outcome::Done);
+        }
         let session = self.monitor.session().await;
         let Some((account, backend)) = session.filter(|(a, _)| *a == item.account_id) else {
             return Ok(defer("TG_NOT_LOGGED_IN", NOT_LOGGED_IN));

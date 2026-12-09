@@ -12,7 +12,7 @@ use crate::telegram::like::{self, LikeReport};
 use crate::upload::{self, Approval, ApprovalState, DryRun, OrderMedia, OrderPlan, Outcome};
 
 /// One upload at a time, so two cannot both pass the check for an existing copy.
-static UPLOADING: Mutex<()> = Mutex::const_new(());
+pub(crate) static UPLOADING: Mutex<()> = Mutex::const_new(());
 
 #[tauri::command]
 pub async fn upload_dry_run(state: State<'_, AppState>) -> AppResult<DryRun> {
@@ -90,12 +90,46 @@ pub async fn upload_order(
     pw_order_id: String,
     media_ids: Vec<String>,
 ) -> AppResult<Outcome> {
+    if state.config.read().await.auto_upload_enabled {
+        return Err(AppError::Validation(
+            "Tắt tự động trước khi upload tay".into(),
+        ));
+    }
+    execute_upload(&state, pw_order_id, media_ids, Actor::User).await
+}
+
+/// Shared execution path for manual and batch uploads, including reconciliation and receipts.
+pub(crate) async fn execute_upload(
+    state: &AppState,
+    pw_order_id: String,
+    media_ids: Vec<String>,
+    actor: Actor,
+) -> AppResult<Outcome> {
     let _one = UPLOADING.lock().await;
-    let order = assigned_order(&state, &pw_order_id).await?;
+    if matches!(actor, Actor::User) && state.config.read().await.auto_upload_enabled {
+        return Err(AppError::Validation(
+            "Tắt tự động trước khi upload tay".into(),
+        ));
+    }
+    if matches!(actor, Actor::System) && !crate::artwork::automation::enabled(state).await {
+        return Err(AppError::Validation("Đã tắt tự động".into()));
+    }
+    let order = assigned_order(state, &pw_order_id).await?;
+    if media_ids.is_empty()
+        || (matches!(actor, Actor::System)
+            && order.files.iter().any(|f| !media_ids.contains(&f.media_id)))
+        || media_ids
+            .iter()
+            .any(|id| !order.files.iter().any(|f| &f.media_id == id))
+    {
+        return Err(AppError::Validation(
+            "Danh sách file đã thay đổi; cần quét/kiểm tra lại".into(),
+        ));
+    }
     let record = |action: &'static str, detail: serde_json::Value| {
         let db = state.db.clone();
         let target = pw_order_id.clone();
-        async move { audit::record(&db, Actor::User, action, Some(&target), Some(&detail)).await }
+        async move { audit::record(&db, actor, action, Some(&target), Some(&detail)).await }
     };
     record(
         "industry.upload_started",
@@ -104,8 +138,12 @@ pub async fn upload_order(
     .await?;
     let chosen = media_ids.clone();
     let db = state.db.clone();
-    let mut result = with_token(&state, |client, token| async move {
-        upload::upload_order(&db, &client, &token, order, &chosen).await
+    let mut result = with_token(state, |client, token| async move {
+        if matches!(actor, Actor::System) {
+            upload::upload_automatic_order(&db, &client, &token, order, &chosen).await
+        } else {
+            upload::upload_order(&db, &client, &token, order, &chosen).await
+        }
     })
     .await;
     if let Ok(outcome) = &result {
@@ -123,10 +161,10 @@ pub async fn upload_order(
         ..
     }) = &mut result
     {
-        after_approval(&state, &pw_order_id, approval).await;
+        after_approval(state, &pw_order_id, approval).await;
     }
     if result.is_ok() {
-        cleanup(&state).await?;
+        cleanup(state).await?;
     }
     let detail = match &result {
         Ok(outcome) => serde_json::json!(outcome),
@@ -141,9 +179,25 @@ pub async fn resend_approval(
     state: State<'_, AppState>,
     pw_order_id: String,
 ) -> AppResult<Approval> {
+    if state.config.read().await.auto_upload_enabled {
+        return Err(AppError::Validation(
+            "Tắt tự động trước khi gửi duyệt tay".into(),
+        ));
+    }
+    execute_approval(&state, pw_order_id, Actor::User).await
+}
+
+pub(crate) async fn execute_approval(
+    state: &AppState,
+    pw_order_id: String,
+    actor: Actor,
+) -> AppResult<Approval> {
     let _one = UPLOADING.lock().await;
-    let order = assigned_order(&state, &pw_order_id).await?;
-    let mut result = with_token(&state, |client, token| async move {
+    if matches!(actor, Actor::System) && !crate::artwork::automation::enabled(state).await {
+        return Err(AppError::Validation("Đã tắt tự động".into()));
+    }
+    let order = assigned_order(state, &pw_order_id).await?;
+    let mut result = with_token(state, |client, token| async move {
         upload::resend_approval(&client, &token, order).await
     })
     .await;
@@ -151,10 +205,10 @@ pub async fn resend_approval(
         upload::cleanup::remember(&state.db, &pw_order_id, None, &[], Some(approval)).await?;
     }
     if let Ok(approval) = &mut result {
-        after_approval(&state, &pw_order_id, approval).await;
+        after_approval(state, &pw_order_id, approval).await;
     }
     if result.is_ok() {
-        cleanup(&state).await?;
+        cleanup(state).await?;
     }
     let detail = match &result {
         Ok(approval) => serde_json::json!(approval),
@@ -162,7 +216,7 @@ pub async fn resend_approval(
     };
     audit::record(
         &state.db,
-        Actor::User,
+        actor,
         "industry.approval_resent",
         Some(&pw_order_id),
         Some(&detail),
@@ -176,7 +230,6 @@ async fn cleanup(state: &AppState) -> AppResult<()> {
         |id: &str| crate::artwork::sync::media_thumb_path(&state.paths.artwork_cache_dir, id);
     let dirs = crate::telegram::library::Dirs {
         media: &state.paths.media_original_dir,
-        evidence: &state.paths.evidence_dir,
         thumbnail: &thumbnail,
     };
     let removed = upload::cleanup::sweep(&state.db, &dirs).await?;

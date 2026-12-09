@@ -29,7 +29,7 @@
 |---|---|
 | `core::error` | `AppError` (thiserror), serialize thành `{code, message}`; lỗi DB chỉ trả message chung |
 | `core::state` | `AppState`: paths, pool, `RwLock<AppConfig>`, `Arc<dyn SecretStore>`, started_at |
-| `config` | Model + validation (HTTPS-only base URL, giới hạn concurrency/quota/retention, auto-upload bị khóa), load/save |
+| `config` | Model + validation (HTTPS-only base URL, giới hạn concurrency/quota/retention, auto-upload theo đợt, mặc định tắt), load/save |
 | `database` | Mở pool, pragmas, `sqlx::migrate!` embed `src-tauri/migrations`, status |
 | `audit` | Ghi/đọc `audit_events`, redaction key nhạy cảm trước khi lưu |
 | `security` | `SecretStore` trait, `KeyringSecretStore`, `MemorySecretStore`, `probe`, `redact_json` |
@@ -127,14 +127,10 @@ Cần trước khi implement `IndustryClient`:
 - Giới hạn: tải bị ngắt thì tải lại từ đầu; chưa chặn mở hai instance. Quyết định:
   [ADR 0009](adr/0009-local-job-queue.md).
 
-## Phase 06 — Image barcode recognition
+## Phase 06 — Image barcode recognition (đã gỡ)
 
-- `recognition/engine.rs` (giải mã, tiền xử lý), `parser.rs` (phân loại mã), `handler.rs` (job
-  `recognition`), `store.rs` (SQL). Migration `20261207000004_recognition.sql`.
-- Scheduler của queue (30 giây) tạo job cho ảnh đã tải mà chưa quét, kể cả ảnh tải trước Phase 06.
-- Việc nặng chạy trong `spawn_blocking`, giới hạn bởi cấu hình số luồng nhận diện.
-- Commands: `recognition_overview`, `recognition_list`, `recognition_evidence` (nhận `mediaId`, không
-  nhận đường dẫn). Quyết định: [ADR 0010](adr/0010-image-barcode-recognition.md).
+Gỡ ngày 2026-12-09 theo yêu cầu. Migration `20261209000017_remove_barcode_recognition.sql` xoá job và bảng
+cũ; app xoá `evidence/recognition/` khi khởi động. Quyết định cũ: [ADR 0010](adr/0010-image-barcode-recognition.md).
 
 ## Phase 13 — Artwork matching
 
@@ -142,16 +138,16 @@ Cần trước khi implement `IndustryClient`:
 - `sync.rs`: đọc hàng chờ Media, dùng lại thumbnail/OCR đã cache, trích XFeat trên ảnh và view tách nền.
   OCR và XFeat dùng chung lần decode ảnh/6 frame video. Ghi summary/evidence tăng dần mỗi media.
 - `service.rs`: summary64 (mean-pool local descriptors, L2 normalize) chỉ lấy shortlist20, không làm
-  confidence. `detail_cache.rs`: so mutual nearest neighbours + RANSAC trên ba cặp view có summary gần nhất;
+  confidence. `detail_cache.rs`: so LighterGlue (six layers, confidence >0.1, không pruning/early stop) + RANSAC trên tối đa ba frame có summary gần nhất cho từng artwork view;
   bằng chứng phải có >=12 inliers, tỷ lệ >=35%, độ phủ >=8% cả hai ảnh.
-- `matching.rs`: xét từng media độc lập; gộp OCR khớp chữ, XFeat geometry hợp lệ và media đã confirmed. OCR hiện trước; media chưa khớp chữ vẫn được so XFeat trong shortlist riêng, kể cả khi cùng đơn đã có media khớp chữ.
+- `matching.rs`: xét từng media độc lập; gộp OCR khớp chữ, XFeat geometry hợp lệ và media đã confirmed. Điểm hình học đã verified hiện trước; OCR-only là fallback. Media chưa khớp chữ vẫn được so XFeat trong shortlist riêng, kể cả khi cùng đơn đã có media khớp chữ.
   Không dùng cutoff cosine0.6. `similarity` giữ ở DTO cho tương thích, trả null cho kết quả XFeat.
-- Bảng summary `artwork_embeddings`/`media_embeddings` vẫn giữ tên schema cũ, model_version là XFeat-only.
+- Bảng summary `artwork_embeddings`/`media_embeddings` vẫn giữ tên schema cũ, model_version dùng chung XFeat/LighterGlue và phiên bản view/cache; không đọc evidence của bản cũ.
   Migration11 thêm `artwork_pair_scores`; media bị xoá sẽ mất evidence và không được ghi lại bởi late worker.
   Cả Album và So artwork đọc chung evidence từ SQLite, không chạy model khi refresh page.
 - Cache descriptor JSON theo version ở artwork/detail; cache cũ và confirmation giữ nguyên.
 - Commands artwork_* giữ nguyên API; modelInstalled luôn true vì model đóng kèm.
-- Quyết định hiện tại: [ADR 0012](adr/0012-xfeat-only.md); [ADR 0011](adr/0011-artwork-matching-dinov2-candle.md) là lịch sử.
+- Quyết định hiện tại: [ADR 0016](adr/0016-lighterglue.md), kế thừa [ADR 0012](adr/0012-xfeat-only.md); [ADR 0011](adr/0011-artwork-matching-dinov2-candle.md) là lịch sử.
 
 ## Quản lý ảnh/video đã tải
 
@@ -167,3 +163,51 @@ Cần trước khi implement `IndustryClient`:
   FLOOD_WAIT và xử lý session revoked hiện có. Audit system `media.liked_cleanup` ghi số deleted/failed.
 - OCR/vector và confirmation chỉ được lưu khi media vẫn completed; worker quét dọn preview/evidence
   trả về muộn nếu file đã bị xoá. UI thư viện/album tự cập nhật; So artwork đổi query khi mediaTotal/confirmed đổi.
+
+## Batch automation (2026-12-09)
+
+`artwork::automation` runs only after the artwork worker finishes a full scan. A shared pipeline mutex
+serializes queue refresh, scan and batch execution. The barrier checks outstanding downloads, the exact
+set of local files, artwork/vector/OCR completion and errors. Automatic scans compare all candidates
+without the manual shortlist limit. Assignment resolves each file across all queued orders, retaining
+manual choices and rejections and holding strongest-evidence ties between different orders.
+
+The complete upload list is frozen before the first upload. `commands::upload::execute_upload` reuses
+receipts, approval, Telegram likes and local cleanup. Automatic uploads additionally refuse Review
+verdicts at the final remote check, before QC replacement or any upload. A failed order does not stop
+the rest. Cancellation/restart requires another full scan; exact remote names reconcile prior sends.
+Configuration changes cannot switch Industry servers while the pipeline owns a scan/upload batch.
+
+## Packaging OrderID automation (2026-12-09)
+
+Migration 18 adds `telegram_chats.workflow` (default `media`) and packaging result/receipt tables. Packaging groups download images only. Artwork indexing, batch assignment, generic Media upload and reaction cleanup exclude packaging photos, including retained review rows after a group changes workflow.
+
+`packaging::Handler` schedules an idempotent `packaging.scan` job in Category Upload. It waits for selected packaging-group history/downloads, scans a snapshot, and rechecks outstanding work/new photos before sending. The packaging mutex serializes scan/manual operations; the shared upload mutex serializes remote sends with Media. The automatic switch and active Telegram account are rechecked before each send.
+
+`artwork::ocr::read_blocks` exposes normalized text boxes from macOS Vision or the installed PP-OCRv6 models (`ocr/paddle.rs`). `packaging::order_id` associates exact code candidates with the OrderID label (including clipped labels); missing or conflicting candidates are retained for review. If a small label/value is missed, up to eight candidate-row strips are enlarged and read again; all observations are mapped back to original coordinates and merged, so conflicts remain review cases. Only label I/l confusion or missing I is tolerated, never changes to order-code digits. It does not infer a code from neighbouring photos. `packaging::store` groups by account/chat/Telegram grouped_id, or a single message when no album exists.
+
+`upload::packaging` uses existing Industry detail/sub-item/media/upload endpoints. Exact pwOrderId lookup is followed by the current Package/Shipping status whitelist (`qc`, `shipped`), permissions and local file validation. It never calls complete/Pending Approval, QC reset or media deletion. Remote SHA-256 file names reconcile retries, including an uncertain upload response. Successful sends are stored transactionally as receipts. Files stay local; the review UI allows explicit photo selection and a manual code. Global Industry connection failures appear in job/page status and leave the album available for retry.
+
+Commands: `packaging_list`, `packaging_scan`, `packaging_upload`, `telegram_set_chat_workflow`. Configuration: `packagingAutoUploadEnabled`, default false, independent of the artwork switch. Runtime database migrations occur on the next launch; development tests use temporary databases only.
+
+## Multi-design artwork sheets (2026-12-09)
+
+`cutout::artwork_views` retains the original and optional design cutout, then adds up to four panels from `cutout::sheet`. The splitter works on a bounded 640px flat-background mask. It searches broad empty gutters horizontally/vertically, requires substantial content on both sides, rejects small dimension labels and keeps each panel's original background. It is conservative when a sheet has no clear gutter.
+
+Fresh artwork indexing, cached re-embedding, missing descriptor reconstruction and closer-look decoding share these views. Re-embedding/reconstruction prefer the existing full artwork JPEG over the thumbnail. The v3 feature version invalidates summaries/descriptors/pair scores without deleting manual confirmations or old files.
+
+`compare_views` budgets up to three photo/video frames per artwork view so newly added panels cannot evict a previously checked original pair. Normal still artwork has at most six views (original, cutout, four panels), hence at most18 geometric comparisons per media pair; every accepted pair still needs12 inliers,35% agreement and8% coverage. The stricter closer-look rule remains30 inliers/60% agreement. No acceptance by cosine and no changes to upload eligibility or automation barriers.
+
+## Supplemental album photos (2026-12-09)
+
+`upload::supplement` and `commands::supplement` implement explicit manual lookup/append independent of the pending queue. The selected photos must belong to one actual Telegram album and the active account, pass local validation, and be unassigned or owned by the same order. Read/edit permissions, exact order detail and all sub-item pages are checked again before sending. Existing captures are required; the established forward status allowlist is reused and QC-error orders are refused. A SHA-256 preview fingerprint binds the server, internal order, account, album and file hashes to the upload action.
+
+Migration19 adds `supplement_media` reservations and uploaded/synced receipts. Reservations are excluded from normal artwork assignment, Media completion/cleanup and reaction cleanup, but remain visible with retry status in Album. Every send reconciles full or legacy content-hash names; uncertain upload responses reconcile before any retry. Partial success syncs only after at least one selected file was confirmed, and leaves failed files local.
+
+`IndustryClient::sync_media` maps to existing `PUT /media/sync-crm`, which sends the full active media set to CRM with preserveStatus=true. It never calls complete, QC reset or remote deletion. No PUT retries are automatic. Sync failure keeps files/receipts; a manual retry verifies remote names then resyncs without resending known photos. Confirmed sync authorizes local cleanup of exactly the confirmed selection. Supplemental receipts never populate uploaded_orders, avoiding accidental Pending Approval retries. Completion notification runs before album invalidation so it remains visible even when the album disappears after cleanup.
+
+## Cross-order media priority (2026-12-09)
+
+`service::evidence_strength` is shared by final match ranking, Album suggestions and automatic ownership selection. Verified geometric inlier counts are primary. OCR character evidence is used only when no verified geometry is available, and does not break geometric ties across different remote order codes. Summary cosine remains shortlist-only; a media's rank within one order is never compared with ranks from other orders.
+
+Automation gathers every eligible pending-order candidate per unassigned media after the complete scan barrier, then selects the highest score. Different media in the same album may select different orders. A strongest-score tie between distinct pwOrderIds remains unassigned. Equal candidates for the same remote order are resolved by a stable sub-barcode key, avoiding iteration-dependent ownership. Existing confirmations and rejections are preserved; this change does not reshuffle already assigned/uploaded media or admit arbitrary pinned-order lookups to automatic upload.

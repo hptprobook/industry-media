@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "resources/ppocr/det.onnx": "resources/ppocr/det.onnx",
+      "resources/ppocr/rec.onnx": "resources/ppocr/rec.onnx",
+      "resources/ppocr/dict.txt": "resources/ppocr/dict.txt",
+      "resources/ppocr/LICENSE.txt": "resources/ppocr/LICENSE.txt",
+      "resources/ppocr/NOTICE.md": "resources/ppocr/NOTICE.md",
+      "resources/ppocr/SHA256SUMS": "resources/ppocr/SHA256SUMS"
+    }
+  }
+}

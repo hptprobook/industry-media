@@ -110,7 +110,7 @@ pub(super) fn view(image: &DynamicImage) -> Option<DynamicImage> {
     if !(MIN_SUBJECT..=MAX_SUBJECT).contains(&share) || border_share > MAX_BORDER_SUBJECT {
         return None;
     }
-    let mask = main_parts(&foreground, width, height);
+    let (mask, _) = main_parts(&picture, &foreground, false);
     product_only(&picture, &mask)
 }
 

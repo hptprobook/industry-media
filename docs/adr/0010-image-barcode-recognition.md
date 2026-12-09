@@ -1,6 +1,6 @@
 # ADR 0010 — Đọc barcode trên ảnh bằng rxing, chạy cục bộ
 
-Trạng thái: Accepted (Phase 06).
+Trạng thái: Superseded — tính năng đã gỡ ngày 2026-12-09 theo yêu cầu người dùng.
 
 ## Quyết định
 - Decoder: `rxing` (port Rust của ZXing, Apache-2.0), nhận mảng luma; ảnh do `image` giải mã. Không cần

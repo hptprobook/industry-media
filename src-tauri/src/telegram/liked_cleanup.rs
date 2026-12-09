@@ -32,11 +32,7 @@ fn local(error: AppError) -> TelegramError {
 
 /// Missing messages and failed requests never count as likes. A like on a sibling applies to
 /// every downloaded item of that album, even if the sibling was never downloaded here.
-pub(super) async fn run_once(
-    monitor: &MediaMonitor,
-    evidence: &Path,
-    cache: &Path,
-) -> TelegramResult<Deleted> {
+pub(super) async fn run_once(monitor: &MediaMonitor, cache: &Path) -> TelegramResult<Deleted> {
     let mut total = Deleted::default();
     if monitor.paused_for().is_some() {
         return Ok(total);
@@ -47,10 +43,11 @@ pub(super) async fn run_once(
     let chats = store::monitored_chats(&monitor.db, account)
         .await
         .map_err(local)?;
-    'chats: for chat in chats {
+    'chats: for chat in chats.into_iter().filter(|c| c.workflow == "media") {
         let candidates: Vec<Candidate> = sqlx::query_as(
             "SELECT id, message_id, grouped_id FROM telegram_media
              WHERE account_id = ? AND chat_id = ? AND download_status = 'completed'
+               AND NOT EXISTS(SELECT 1 FROM packaging_results p WHERE p.media_id=telegram_media.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=telegram_media.id)
                AND local_file_path IS NOT NULL
                AND (mime_type LIKE 'image/%' OR mime_type LIKE 'video/%')
              ORDER BY message_id",
@@ -126,7 +123,6 @@ pub(super) async fn run_once(
         let thumbnail = |id: &str| crate::artwork::sync::media_thumb_path(cache, id);
         let dirs = Dirs {
             media: &monitor.media_dir,
-            evidence,
             thumbnail: &thumbnail,
         };
         let result = library::delete(&monitor.db, &dirs, &selected)
@@ -157,14 +153,12 @@ pub(super) async fn run_once(
 
 pub fn start(
     monitor: Arc<MediaMonitor>,
-    evidence: PathBuf,
     cache: PathBuf,
     refresh: crate::artwork::refresh::QueueRefresh,
 ) {
     tokio::spawn(async move {
         loop {
-            let (orders, liked) =
-                tokio::join!(refresh.run_once(), run_once(&monitor, &evidence, &cache),);
+            let (orders, liked) = tokio::join!(refresh.run_once(), run_once(&monitor, &cache),);
             if let Err(error) = orders {
                 tracing::warn!(code = error.code(), "pending media refresh failed");
             }

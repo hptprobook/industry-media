@@ -6,6 +6,8 @@ import { AppProviders } from "../../app/AppProviders";
 
 const mocks = vi.hoisted(() => ({
   artworkOverview: vi.fn(),
+  getConfig: vi.fn(),
+  updateConfig: vi.fn(),
   jobsOverview: vi.fn(),
   jobsSetPaused: vi.fn(),
   artworkSync: vi.fn(),
@@ -47,6 +49,8 @@ const photo = (mediaId: string, rank: number, confirmed: boolean) => ({
 
 describe("ArtworkPage", () => {
   beforeEach(() => {
+    mocks.getConfig.mockResolvedValue({ autoUploadEnabled: false, dryRun: true });
+    mocks.updateConfig.mockResolvedValue({ autoUploadEnabled: true, dryRun: false });
     mocks.jobsOverview.mockResolvedValue([]);
     mocks.orderMedia.mockResolvedValue({ assigned: [], siblings: [] });
     mocks.libraryThumbnail.mockResolvedValue(null);
@@ -91,6 +95,18 @@ describe("ArtworkPage", () => {
       ],
     });
     mocks.artworkConfirm.mockResolvedValue(null);
+  });
+
+  it("enables batch automation without starting a per-order upload from the UI", async () => {
+    const user = userEvent.setup();
+    render(<AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ArtworkPage />
+    </AppProviders>);
+    const toggle = await screen.findByRole("switch", { name: "Tự động quét và upload theo đợt" });
+    await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+    await user.click(toggle);
+    await waitFor(() => expect(mocks.updateConfig).toHaveBeenCalledWith({ autoUploadEnabled: true, dryRun: false }));
+    expect(mocks.uploadOrder).not.toHaveBeenCalled();
   });
 
   it("lists orders with their closest photos and saves or takes back a choice", async () => {

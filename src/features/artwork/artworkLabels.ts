@@ -1,5 +1,7 @@
 /** Codes from the artwork sync job, including the Industry ones it can end with. */
 export const ARTWORK_ERRORS: Record<string, string> = {
+  ARTWORK_FULL_SCAN_FAILED: "Chưa so khớp xong toàn bộ; chưa upload đợt này",
+  AUTOMATION_WAITING_FOR_MEDIA: "Chờ tải xong rồi quét toàn bộ trước khi upload",
   ARTWORK_URL: "Link artwork không hợp lệ (chỉ nhận https)",
   ARTWORK_BLOCKED_HOST: "Link trỏ tới địa chỉ nội bộ, bị chặn",
   ARTWORK_HTTP: "Máy chủ artwork từ chối",

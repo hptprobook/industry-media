@@ -43,6 +43,26 @@ async fn assigned(db: &SqlitePool, dir: &Path, id: &str, key: &str, pw: &str, si
     .unwrap();
 }
 
+async fn assigned_video(db: &SqlitePool, dir: &Path, id: &str) {
+    assigned(db, dir, id, "SB1", "PW1", 48).await;
+    let mut bytes = vec![0u8; 48];
+    bytes[4..8].copy_from_slice(b"ftyp");
+    std::fs::write(dir.join(id), bytes).unwrap();
+    sqlx::query("UPDATE telegram_media SET media_type='video',mime_type='video/mp4' WHERE id=?")
+        .bind(id)
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+fn remote_video(id: &str, code: &str) -> MediaCapture {
+    serde_json::from_value(serde_json::json!({
+        "_id": id, "subBarcode": code, "mimeType": "video/mp4", "size": 9999,
+        "fileUrl": format!("https://files/{id}.mp4")
+    }))
+    .unwrap()
+}
+
 async fn setup() -> (tempfile::TempDir, SqlitePool) {
     let dir = tempfile::tempdir().unwrap();
     let db = crate::database::open(&dir.path().join("t.sqlite"))
@@ -73,6 +93,8 @@ async fn server(perms: &[&str]) -> (MockIndustryClient, AccessToken) {
     };
     mock.set_sub_items(ITEM_ONE, vec![item("SB1", "finish")]);
     mock.set_sub_items(ITEM_TWO, vec![item("SB2", "printed"), item("SB3", "qc")]);
+    // Baseline for image-focused regressions: the order already has a video on another item.
+    mock.set_media("SB3", vec![remote_video("65f0a1b2c3d4e5f6a7b8c9d1", "SB3")]);
     (mock, token)
 }
 
@@ -118,7 +140,6 @@ async fn uploaded_cleanup_preserves_unsent_files_and_prevents_queue_resurrection
     let thumbnail = |id: &str| dir.path().join(format!("{id}.jpg"));
     let dirs = crate::telegram::library::Dirs {
         media: dir.path(),
-        evidence: dir.path(),
         thumbnail: &thumbnail,
     };
     super::cleanup::remember(&db, "PW1", Some(ORDER_ONE), &["sent".into()], None)
@@ -167,7 +188,6 @@ async fn approval_retry_survives_local_file_cleanup() {
     let thumbnail = |id: &str| dir.path().join(format!("{id}.jpg"));
     let dirs = crate::telegram::library::Dirs {
         media: dir.path(),
-        evidence: dir.path(),
         thumbnail: &thumbnail,
     };
     let failed = super::Approval {
@@ -180,6 +200,7 @@ async fn approval_retry_survives_local_file_cleanup() {
         .await
         .unwrap();
     super::cleanup::sweep(&db, &dirs).await.unwrap();
+    mock.set_media("SB1", vec![old_media("65f0a1b2c3d4e5f6a7b8c9d2", "SB1")]);
     let plan = only_order(&db, dir.path()).await;
     assert!(plan.files.is_empty());
     let approved = resend_approval(&mock, &token, plan).await.unwrap();
@@ -219,7 +240,6 @@ async fn cleanup_retries_failed_deletion_and_keeps_reassigned_media() {
     let thumbnail = |id: &str| dir.path().join(format!("{id}.jpg"));
     let dirs = crate::telegram::library::Dirs {
         media: dir.path(),
-        evidence: dir.path(),
         thumbnail: &thumbnail,
     };
     let removed = super::cleanup::sweep(&db, &dirs).await.unwrap();
@@ -233,13 +253,174 @@ async fn cleanup_retries_failed_deletion_and_keeps_reassigned_media() {
 const EDIT: [&str; 2] = [permission::ORDERS_READ, permission::ORDERS_EDIT];
 
 #[tokio::test]
+async fn missing_either_kind_blocks_manual_and_automatic_upload_before_any_write() {
+    for automatic in [false, true] {
+        for video_only in [false, true] {
+            let (dir, db) = setup().await;
+            let (mock, token) = server(&EDIT).await;
+            mock.set_media("SB3", Vec::new());
+            if video_only {
+                assigned_video(&db, dir.path(), "one").await;
+            } else {
+                assigned(&db, dir.path(), "one", "SB1", "PW1", 20).await;
+            }
+            let check = dry_run(&db, dir.path(), &mock, &token).await;
+            let problem = check.orders[0].problem.as_ref().unwrap();
+            assert!(problem.contains(if video_only {
+                "Thiếu ảnh"
+            } else {
+                "Thiếu video"
+            }));
+            let plan = only_order(&db, dir.path()).await;
+            let result = if automatic {
+                super::upload_automatic_order(&db, &mock, &token, plan, &["one".into()]).await
+            } else {
+                upload_order(&db, &mock, &token, plan, &["one".into()]).await
+            }
+            .unwrap();
+            assert!(result.uploaded.is_empty() && result.approval.is_none());
+            assert_eq!(result.failed.len(), 1);
+            assert!(writes(&mock).is_empty());
+            assert!(dir.path().join("one").exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_the_selected_set_counts_and_a_complete_pair_uploads_normally() {
+    let (dir, db) = setup().await;
+    let (mock, token) = server(&EDIT).await;
+    mock.set_media("SB3", Vec::new());
+    assigned(&db, dir.path(), "photo", "SB1", "PW1", 20).await;
+    assigned_video(&db, dir.path(), "video").await;
+    let incomplete = upload_order(
+        &db,
+        &mock,
+        &token,
+        only_order(&db, dir.path()).await,
+        &["photo".into()],
+    )
+    .await
+    .unwrap();
+    assert!(incomplete.uploaded.is_empty() && incomplete.approval.is_none());
+    assert!(writes(&mock).is_empty());
+    let complete = super::upload_automatic_order(
+        &db,
+        &mock,
+        &token,
+        only_order(&db, dir.path()).await,
+        &["photo".into(), "video".into()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(complete.uploaded, ["photo", "video"]);
+    assert_eq!(complete.approval.unwrap().state, ApprovalState::Confirmed);
+}
+
+#[tokio::test]
+async fn approval_retry_requires_the_pair_on_industry_not_an_unuploaded_local_video() {
+    let (dir, db) = setup().await;
+    let (mock, token) = server(&EDIT).await;
+    mock.set_media("SB3", Vec::new());
+    assigned(&db, dir.path(), "photo", "SB1", "PW1", 20).await;
+    assigned_video(&db, dir.path(), "video").await;
+    let photo = only_order(&db, dir.path())
+        .await
+        .files
+        .into_iter()
+        .find(|f| f.media_id == "photo")
+        .unwrap();
+    let mut on_server = old_media(OLD_A, "SB1");
+    on_server.file_name = photo.upload_name();
+    mock.set_media("SB1", vec![on_server]);
+    let refused = resend_approval(&mock, &token, only_order(&db, dir.path()).await).await;
+    assert!(refused.unwrap_err().to_string().contains("Thiếu video"));
+    assert!(mock.completed_order_ids().is_empty());
+    mock.set_media("SB3", vec![remote_video(OLD_B, "SB3")]);
+    let allowed = resend_approval(&mock, &token, only_order(&db, dir.path()).await)
+        .await
+        .unwrap();
+    assert_eq!(allowed.state, ApprovalState::Confirmed);
+}
+
+#[tokio::test]
+async fn old_qc_video_cannot_satisfy_the_replacement_pair() {
+    let (dir, db) = setup().await;
+    let (mock, token) = rejected().await;
+    mock.set_media(
+        "SB1",
+        vec![
+            old_media(OLD_A, "SB1"),
+            remote_video("65f0a1b2c3d4e5f6a7b8c9d3", "SB1"),
+        ],
+    );
+    assigned(&db, dir.path(), "new-photo", "SB1", "PW1", 30).await;
+    let outcome = upload_order(
+        &db,
+        &mock,
+        &token,
+        only_order(&db, dir.path()).await,
+        &["new-photo".into()],
+    )
+    .await
+    .unwrap();
+    assert!(outcome.uploaded.is_empty() && !outcome.reopened && outcome.removed.is_empty());
+    assert!(writes(&mock).is_empty());
+}
+
+#[tokio::test]
+async fn automatic_upload_rechecks_duplicates_and_keeps_the_whole_order_without_writes() {
+    let (dir, db) = setup().await;
+    let (mock, token) = server(&EDIT).await;
+    assigned(&db, dir.path(), "fresh", "SB1", "PW1", 30).await;
+    assigned(&db, dir.path(), "same-size", "SB1", "PW1", 20).await;
+    // Appears after the local plan was taken, e.g. another operator uploaded on the web.
+    let plan = only_order(&db, dir.path()).await;
+    mock.set_media("SB1", vec![old_media(OLD_A, "SB1")]);
+    let result = super::upload_automatic_order(
+        &db,
+        &mock,
+        &token,
+        plan,
+        &["fresh".into(), "same-size".into()],
+    )
+    .await
+    .unwrap();
+    assert!(result.uploaded.is_empty());
+    assert!(result.approval.is_none());
+    assert_eq!(result.failed.len(), 2);
+    assert!(writes(&mock).is_empty());
+    assert!(dir.path().join("fresh").exists());
+    assert!(dir.path().join("same-size").exists());
+}
+
+#[tokio::test]
+async fn automatic_upload_uses_the_existing_upload_and_approval_flow() {
+    let (dir, db) = setup().await;
+    let (mock, token) = server(&EDIT).await;
+    assigned(&db, dir.path(), "fresh", "SB1", "PW1", 30).await;
+    let result = super::upload_automatic_order(
+        &db,
+        &mock,
+        &token,
+        only_order(&db, dir.path()).await,
+        &["fresh".into()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.uploaded, ["fresh"]);
+    assert_eq!(result.approval.unwrap().state, ApprovalState::Confirmed);
+    assert_eq!(writes(&mock), ["upload_media", "complete_media"]);
+}
+
+#[tokio::test]
 async fn each_file_gets_a_verdict_and_nothing_is_written() {
     let (dir, db) = setup().await;
     let (mock, token) = server(&EDIT).await;
     mock.set_media(
         "SB3",
         vec![serde_json::from_value::<MediaCapture>(
-            serde_json::json!({ "_id": "m", "subBarcode": "SB3", "size": 40 }),
+            serde_json::json!({ "_id": "m", "subBarcode": "SB3", "size": 40, "mimeType": "video/mp4" }),
         )
         .unwrap()],
     );
@@ -447,7 +628,8 @@ const OLD_B: &str = "65f0a1b2c3d4e5f6a7b8c9b2";
 
 fn old_media(id: &str, sub_barcode: &str) -> MediaCapture {
     serde_json::from_value(serde_json::json!({
-        "_id": id, "subBarcode": sub_barcode, "fileUrl": format!("https://files/{id}.jpg"), "size": 20
+        "_id": id, "subBarcode": sub_barcode, "fileUrl": format!("https://files/{id}.jpg"),
+        "mimeType": "image/jpeg", "size": 20
     }))
     .unwrap()
 }
@@ -484,6 +666,7 @@ fn writes(mock: &MockIndustryClient) -> Vec<&'static str> {
 async fn qc_error_order_is_finished_emptied_uploaded_then_sent_to_crm() {
     let (dir, db) = setup().await;
     assigned(&db, dir.path(), "new", "SB1", "PW1", 20).await;
+    assigned_video(&db, dir.path(), "new-video").await;
     let (mock, token) = rejected().await;
 
     let check = dry_run(&db, dir.path(), &mock, &token).await;
@@ -491,7 +674,7 @@ async fn qc_error_order_is_finished_emptied_uploaded_then_sent_to_crm() {
     assert!(plan.qc_error && plan.problem.is_none());
     assert_eq!(plan.to_remove, 2);
     // The old file of the same size goes away, so it holds nothing back.
-    assert_eq!(verdicts(plan), vec![Verdict::Upload]);
+    assert_eq!(verdicts(plan), vec![Verdict::Upload, Verdict::Upload]);
     assert!(writes(&mock).is_empty());
 
     let outcome = upload_order(
@@ -499,7 +682,7 @@ async fn qc_error_order_is_finished_emptied_uploaded_then_sent_to_crm() {
         &mock,
         &token,
         only_order(&db, dir.path()).await,
-        &["new".into()],
+        &["new".into(), "new-video".into()],
     )
     .await
     .unwrap();
@@ -510,12 +693,13 @@ async fn qc_error_order_is_finished_emptied_uploaded_then_sent_to_crm() {
             "delete_media",
             "delete_media",
             "upload_media",
+            "upload_media",
             "complete_media"
         ]
     );
     assert!(outcome.reopened);
     assert_eq!(outcome.removed.len(), 2);
-    assert_eq!(outcome.uploaded, ["new"]);
+    assert_eq!(outcome.uploaded, ["new", "new-video"]);
     assert!(only_order(&db, dir.path()).await.stale.is_empty());
 }
 
@@ -523,9 +707,10 @@ async fn qc_error_order_is_finished_emptied_uploaded_then_sent_to_crm() {
 async fn a_retry_removes_only_the_old_media_that_is_left() {
     let (dir, db) = setup().await;
     assigned(&db, dir.path(), "new", "SB1", "PW1", 30).await;
+    assigned_video(&db, dir.path(), "new-video").await;
     let (mock, token) = rejected().await;
     mock.fail_delete_of(OLD_B);
-    let chosen = ["new".to_string()];
+    let chosen = ["new".to_string(), "new-video".to_string()];
 
     let first = upload_order(
         &db,
@@ -538,7 +723,7 @@ async fn a_retry_removes_only_the_old_media_that_is_left() {
     .unwrap();
     assert!(first.reopened && first.uploaded.is_empty() && first.approval.is_none());
     assert_eq!(first.removed, [OLD_A]);
-    assert_eq!(first.failed.len(), 1);
+    assert_eq!(first.failed.len(), 2);
 
     // The order is finished now; something uploaded on the web meanwhile stays.
     let web = "65f0a1b2c3d4e5f6a7b8c9b3";
@@ -554,7 +739,7 @@ async fn a_retry_removes_only_the_old_media_that_is_left() {
     .unwrap();
     assert!(!second.reopened);
     assert_eq!(second.removed, [OLD_B]);
-    assert_eq!(second.uploaded, ["new"]);
+    assert_eq!(second.uploaded, ["new", "new-video"]);
     let kept = mock.media_by_barcode(&token, "SB1").await.unwrap();
     assert!(kept.iter().any(|m| m.id == web));
 }

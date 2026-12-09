@@ -121,7 +121,6 @@ pub async fn library_delete(state: State<'_, AppState>, ids: Vec<String>) -> App
     let thumbnail = |id: &str| sync::media_thumb_path(cache, id);
     let dirs = Dirs {
         media: &state.paths.media_original_dir,
-        evidence: &state.paths.evidence_dir,
         thumbnail: &thumbnail,
     };
     let result = library::delete(&state.db, &dirs, &ids).await?;

@@ -321,15 +321,15 @@ pub async fn counts(db: &SqlitePool) -> AppResult<Counts> {
               AS confirmed_top1,
            (SELECT COUNT(*) FROM artwork_confirmations WHERE model_version = ?1 AND rank <= 5)
               AS confirmed_top5,
-           (SELECT COUNT(*) FROM telegram_media m WHERE m.download_status = 'completed'
+           (SELECT COUNT(*) FROM telegram_media m WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id)
               AND m.local_file_path IS NOT NULL
               AND (m.mime_type LIKE 'image/%' OR m.mime_type LIKE 'video/%')) AS media_total,
            (SELECT COUNT(*) FROM media_embeddings x JOIN telegram_media m ON m.id = x.media_id
-              WHERE m.download_status = 'completed' AND x.model_version = ?1 AND x.vectors IS NOT NULL) AS media_ready,
+              WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id) AND x.model_version = ?1 AND x.vectors IS NOT NULL) AS media_ready,
            (SELECT COUNT(*) FROM media_embeddings x JOIN telegram_media m ON m.id = x.media_id
-              WHERE m.download_status = 'completed' AND x.model_version = ?1 AND x.vectors IS NULL) AS media_failed,
+              WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id) AND x.model_version = ?1 AND x.vectors IS NULL) AS media_failed,
            (SELECT COUNT(*) FROM media_texts x JOIN telegram_media m ON m.id = x.media_id
-              WHERE m.download_status = 'completed') AS media_read",
+              WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id)) AS media_read",
     )
     .bind(MODEL_VERSION)
     .fetch_one(db)
@@ -361,7 +361,7 @@ pub async fn unindexed_media(db: &SqlitePool) -> AppResult<Vec<UnindexedMedia>> 
          FROM telegram_media m
          LEFT JOIN media_embeddings e ON e.media_id = m.id AND e.model_version = ?
               AND e.vectors IS NOT NULL
-         WHERE m.download_status = 'completed' AND m.local_file_path IS NOT NULL
+         WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id) AND m.local_file_path IS NOT NULL
            AND (m.mime_type LIKE 'image/%' OR m.mime_type LIKE 'video/%') AND e.media_id IS NULL
          ORDER BY m.message_date DESC, m.message_id DESC",
     )
@@ -376,7 +376,7 @@ pub async fn unread_media(db: &SqlitePool) -> AppResult<Vec<UnindexedMedia>> {
         "SELECT m.id, m.local_file_path, m.mime_type
          FROM telegram_media m
          LEFT JOIN media_texts t ON t.media_id = m.id AND t.text IS NOT NULL
-         WHERE m.download_status = 'completed' AND m.local_file_path IS NOT NULL
+         WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id) AND m.local_file_path IS NOT NULL
            AND (m.mime_type LIKE 'image/%' OR m.mime_type LIKE 'video/%') AND t.media_id IS NULL
          ORDER BY m.message_date DESC, m.message_id DESC",
     )
@@ -392,7 +392,7 @@ pub async fn save_media_text(
 ) -> AppResult<()> {
     sqlx::query(
         "INSERT OR REPLACE INTO media_texts (media_id, text, error_code)
-         SELECT id, ?2, ?3 FROM telegram_media WHERE id = ?1 AND download_status = 'completed'",
+         SELECT id, ?2, ?3 FROM telegram_media WHERE id = ?1 AND download_status = 'completed' AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=telegram_media.id)",
     )
     .bind(media_id)
     .bind(result.ok())
@@ -425,7 +425,7 @@ pub async fn save_media(
         "INSERT OR REPLACE INTO media_embeddings
            (media_id, model_version, vectors, frame_count, error_code)
          SELECT id, ?2, ?3, ?4, ?5 FROM telegram_media
-         WHERE id = ?1 AND download_status = 'completed'",
+         WHERE id = ?1 AND download_status = 'completed' AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=telegram_media.id)",
     )
     .bind(media_id)
     .bind(MODEL_VERSION)
@@ -477,7 +477,7 @@ pub async fn media_vectors(db: &SqlitePool) -> AppResult<Vec<MediaVectors>> {
          LEFT JOIN media_texts t ON t.media_id = m.id
          JOIN telegram_chats c ON c.account_id = m.account_id AND c.chat_id = m.chat_id
          LEFT JOIN artwork_confirmations a ON a.media_id = m.id
-         WHERE m.download_status = 'completed' AND (e.vectors IS NOT NULL OR t.text IS NOT NULL)
+         WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id) AND (e.vectors IS NOT NULL OR t.text IS NOT NULL)
          ORDER BY m.message_date DESC, m.message_id DESC",
     )
     .bind(MODEL_VERSION)
@@ -558,7 +558,7 @@ pub async fn confirm(
            (media_id, sub_barcode, rank, similarity, model_version, pw_order_id)
          SELECT id, ?2, ?3, ?4, ?5,
                  (SELECT pw_order_id FROM artwork_orders WHERE sub_barcode = ?2)
-         FROM telegram_media WHERE id = ?1 AND download_status = 'completed'",
+         FROM telegram_media WHERE id = ?1 AND download_status = 'completed' AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=telegram_media.id)",
     )
     .bind(media_id)
     .bind(sub_barcode)
@@ -584,7 +584,7 @@ pub async fn confirm_all(
                (media_id, sub_barcode, rank, similarity, model_version, pw_order_id)
              SELECT id, ?2, ?3, ?4, ?5,
                      (SELECT pw_order_id FROM artwork_orders WHERE sub_barcode = ?2)
-             FROM telegram_media WHERE id = ?1 AND download_status = 'completed'
+             FROM telegram_media WHERE id = ?1 AND download_status = 'completed' AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=telegram_media.id)
              ON CONFLICT (media_id) DO NOTHING",
         )
         .bind(media_id)
