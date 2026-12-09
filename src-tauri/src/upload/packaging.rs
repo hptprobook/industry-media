@@ -85,7 +85,8 @@ pub async fn send(
         "SELECT m.local_file_path,m.mime_type,m.file_size FROM telegram_media m
          JOIN telegram_chats c ON c.account_id=m.account_id AND c.chat_id=m.chat_id
          WHERE m.id=? AND m.account_id=? AND c.workflow='packaging' AND c.monitored=1
-           AND m.download_status='completed' AND m.local_file_path IS NOT NULL",
+           AND m.download_status='completed' AND m.local_file_path IS NOT NULL
+           AND NOT EXISTS(SELECT 1 FROM packaging_results p WHERE p.media_id=m.id AND p.ignored=1)",
     )
     .bind(id)
     .bind(account)

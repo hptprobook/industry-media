@@ -1,20 +1,14 @@
-//! Reads the text printed or engraved in a picture. macOS uses the system Vision framework;
-//! other systems use the PP-OCRv6 models installed with the app.
+//! Reads printed or engraved lettering with the bundled PP-OCRv6 models on every platform.
 
 use async_trait::async_trait;
 use image::DynamicImage;
 
-#[cfg(any(not(target_os = "macos"), test))]
 mod paddle;
-#[cfg(any(not(target_os = "macos"), test))]
 mod portable;
 
-/// Tells the portable reader where the installer put its models. macOS needs none.
+/// Tells the reader where this platform's app bundle installed its models.
 pub fn set_model_dir(resource_dir: &std::path::Path) {
-    #[cfg(not(target_os = "macos"))]
     portable::set_model_dir(resource_dir.join("resources/ppocr"));
-    #[cfg(target_os = "macos")]
-    let _ = resource_dir;
 }
 
 /// Text cached from another engine is forgotten once, so the next scan reads it again.
@@ -22,9 +16,6 @@ pub async fn forget_text_of_older_engine(
     db: &sqlx::SqlitePool,
     data_dir: &std::path::Path,
 ) -> Result<(), sqlx::Error> {
-    if cfg!(target_os = "macos") {
-        return Ok(());
-    }
     forget_text(db, &data_dir.join("ocr-engine"), "ppocrv6-medium-curves").await
 }
 
@@ -37,6 +28,9 @@ async fn forget_text(
         return Ok(());
     }
     let mut change = db.begin().await?;
+    sqlx::query("DELETE FROM artwork_identity_rechecks")
+        .execute(&mut *change)
+        .await?;
     sqlx::query("DELETE FROM artwork_text_variants")
         .execute(&mut *change)
         .await?;
@@ -93,37 +87,11 @@ pub struct TextBlock {
 }
 
 pub async fn read_blocks(image: DynamicImage) -> Result<Vec<TextBlock>, OcrError> {
-    #[cfg(target_os = "macos")]
-    {
-        tokio::task::spawn_blocking(move || vision::blocks(&image))
-            .await
-            .map_err(|_| OcrError::Failed)?
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        portable::blocks(image).await
-    }
+    portable::blocks(image).await
 }
 
 pub struct SystemTextReader;
 
-#[cfg(target_os = "macos")]
-#[async_trait]
-impl TextReader for SystemTextReader {
-    async fn read(&self, images: Vec<DynamicImage>) -> Result<String, OcrError> {
-        tokio::task::spawn_blocking(move || {
-            let mut lines = Vec::new();
-            for image in &images {
-                vision::lines(image, &mut lines)?;
-            }
-            Ok(lines.join("\n"))
-        })
-        .await
-        .map_err(|_| OcrError::Failed)?
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
 #[async_trait]
 impl TextReader for SystemTextReader {
     async fn read(&self, images: Vec<DynamicImage>) -> Result<String, OcrError> {
@@ -132,69 +100,5 @@ impl TextReader for SystemTextReader {
 
     async fn read_artwork(&self, images: Vec<DynamicImage>) -> Result<String, OcrError> {
         portable::read(images, false).await
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod vision {
-    use std::io::Cursor;
-
-    use image::codecs::jpeg::JpegEncoder;
-    use image::DynamicImage;
-    use objc2::rc::{autoreleasepool, Retained};
-    use objc2::runtime::AnyObject;
-    use objc2::AnyThread;
-    use objc2_foundation::{NSArray, NSData, NSDictionary};
-    use objc2_vision::{
-        VNImageOption, VNImageRequestHandler, VNRecognizeTextRequest, VNRequest,
-        VNRequestTextRecognitionLevel,
-    };
-
-    use super::OcrError;
-    use crate::artwork::cutout::on_white;
-
-    pub fn lines(image: &DynamicImage, out: &mut Vec<String>) -> Result<(), OcrError> {
-        out.extend(blocks(image)?.into_iter().map(|b| b.text));
-        Ok(())
-    }
-
-    pub fn blocks(image: &DynamicImage) -> Result<Vec<super::TextBlock>, OcrError> {
-        let mut jpeg = Cursor::new(Vec::new());
-        JpegEncoder::new_with_quality(&mut jpeg, 95)
-            .encode_image(&on_white(image))
-            .map_err(|_| OcrError::Failed)?;
-        autoreleasepool(|_| {
-            let data = NSData::with_bytes(jpeg.get_ref());
-            let options = NSDictionary::<VNImageOption, AnyObject>::new();
-            let handler = VNImageRequestHandler::initWithData_options(
-                VNImageRequestHandler::alloc(),
-                &data,
-                &options,
-            );
-            let request = VNRecognizeTextRequest::new();
-            request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
-            // Names are not dictionary words; correction would rewrite them.
-            request.setUsesLanguageCorrection(false);
-            let requests: Retained<NSArray<VNRequest>> =
-                NSArray::from_slice(&[request.as_ref() as &VNRequest]);
-            handler
-                .performRequests_error(&requests)
-                .map_err(|_| OcrError::Failed)?;
-            let mut out = Vec::new();
-            for observation in request.results().into_iter().flatten() {
-                if let Some(best) = observation.topCandidates(1).firstObject() {
-                    let rect = unsafe { observation.boundingBox() };
-                    out.push(super::TextBlock {
-                        text: best.string().to_string(),
-                        x: rect.origin.x as f32,
-                        y: (1.0 - rect.origin.y - rect.size.height) as f32,
-                        width: rect.size.width as f32,
-                        height: rect.size.height as f32,
-                        confidence: Some(best.confidence()),
-                    });
-                }
-            }
-            Ok(out)
-        })
     }
 }

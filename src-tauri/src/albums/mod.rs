@@ -31,6 +31,7 @@ pub struct Assigned {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Suggestion {
+    pub needs_review: bool,
     pub detail_matches: Option<usize>,
     pub sub_barcode: String,
     /// Cosine similarity, a ranking value and not a probability.
@@ -196,6 +197,7 @@ async fn suggest(db: &SqlitePool, wanted: &[&str]) -> AppResult<HashMap<String, 
             let id = &ranked.media.info.id;
             if wanted.contains(&id.as_str()) {
                 found.entry(id.clone()).or_default().push(Suggestion {
+                    needs_review: false,
                     detail_matches: ranked.detail_matches,
                     sub_barcode: order.order.sub_barcode.clone(),
                     similarity: ranked.similarity,
@@ -204,14 +206,38 @@ async fn suggest(db: &SqlitePool, wanted: &[&str]) -> AppResult<HashMap<String, 
             }
         }
     }
+    for order in &matching.orders {
+        for ranked in matching.lettering_review(order) {
+            let id = &ranked.media.info.id;
+            if !wanted.contains(&id.as_str()) {
+                continue;
+            }
+            let list = found.entry(id.clone()).or_default();
+            if list
+                .iter()
+                .any(|s| s.sub_barcode == order.order.sub_barcode)
+            {
+                continue;
+            }
+            list.push(Suggestion {
+                needs_review: true,
+                detail_matches: ranked.detail_matches,
+                sub_barcode: order.order.sub_barcode.clone(),
+                similarity: None,
+                words: Vec::new(),
+            });
+        }
+    }
     for list in found.values_mut() {
         list.sort_by(|a, b| {
             let score = |s: &Suggestion| s.similarity.unwrap_or(f32::MIN);
-            crate::artwork::service::evidence_strength(b.detail_matches, &b.words)
-                .cmp(&crate::artwork::service::evidence_strength(
-                    a.detail_matches,
-                    &a.words,
-                ))
+            a.needs_review
+                .cmp(&b.needs_review)
+                .then_with(|| {
+                    crate::artwork::service::evidence_strength(b.detail_matches, &b.words).cmp(
+                        &crate::artwork::service::evidence_strength(a.detail_matches, &a.words),
+                    )
+                })
                 .then(score(b).total_cmp(&score(a)))
         });
         list.truncate(MAX_SUGGESTIONS);

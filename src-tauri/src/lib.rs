@@ -109,6 +109,7 @@ pub fn run() {
             commands::packaging_list,
             commands::packaging_scan,
             commands::packaging_upload,
+            commands::packaging_set_ignored,
             commands::telegram_set_chat_workflow,
         ])
         .build(tauri::generate_context!())

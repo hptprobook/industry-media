@@ -12,9 +12,11 @@ use super::{cutout, detail_cache, frames, matching::Matching, personalization, s
 
 const READER_VERSION: &str = "line-crops-v1";
 const MAX_LINES: usize = 12;
+const RECTIFIED_VERSION: &str = "rectified-single-design-v1";
+mod rectified;
 
 #[derive(Default)]
-pub(super) struct Rechecks(HashMap<String, (String, Vec<String>)>);
+pub(super) struct Rechecks(HashMap<String, (String, Vec<String>, bool)>);
 
 pub(super) fn strong(e: Evidence) -> bool {
     e.verified()
@@ -33,7 +35,7 @@ impl Rechecks {
     pub(super) fn fixture(sha: &str, id: &str, source: String, words: Vec<String>) -> Self {
         Self(HashMap::from([(
             detail_cache::key(sha, id),
-            (source, words),
+            (source, words, false),
         )]))
     }
 
@@ -44,21 +46,30 @@ impl Rechecks {
         source: &str,
         e: Evidence,
     ) -> Option<Vec<String>> {
-        let (saved, words) = self.0.get(&detail_cache::key(sha, id))?;
-        (strong(e) && saved == source && personalization::distinctive(words)).then(|| words.clone())
+        let (saved, words, rectified) = self.0.get(&detail_cache::key(sha, id))?;
+        ((if *rectified { e.verified() } else { strong(e) })
+            && saved == source
+            && personalization::distinctive(words))
+        .then(|| words.clone())
     }
 }
 
 pub(super) async fn load(db: &SqlitePool) -> crate::core::AppResult<Rechecks> {
-    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
-        "SELECT artwork_sha,media_id,source_digest,words FROM artwork_identity_rechecks WHERE model_version=? AND reader_version=?",
-    ).bind(VERSION).bind(READER_VERSION).fetch_all(db).await?;
+    let rows: Vec<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT artwork_sha,media_id,source_digest,words,reader_version FROM artwork_identity_rechecks WHERE model_version=? AND reader_version IN (?,?)",
+    ).bind(VERSION).bind(READER_VERSION).bind(RECTIFIED_VERSION).fetch_all(db).await?;
     Ok(Rechecks(
         rows.into_iter()
-            .filter_map(|(sha, id, source, json)| {
+            .filter_map(|(sha, id, source, json, reader)| {
                 serde_json::from_str(&json)
                     .ok()
-                    .map(|words| (detail_cache::key(&sha, &id), (source, words)))
+                    .filter(|words: &Vec<String>| !words.is_empty())
+                    .map(|words| {
+                        (
+                            detail_cache::key(&sha, &id),
+                            (source, words, reader == RECTIFIED_VERSION),
+                        )
+                    })
             })
             .collect(),
     ))
@@ -208,9 +219,9 @@ pub(super) async fn index(
          JOIN artwork_refs r ON r.url=f.url JOIN artwork_texts t ON t.sha256=s.artwork_sha
          LEFT JOIN artwork_text_variants v ON v.sha256=s.artwork_sha
          JOIN telegram_media m ON m.id=s.media_id LEFT JOIN media_texts mt ON mt.media_id=m.id
-         WHERE s.model_version=? AND m.download_status='completed' AND m.local_file_path IS NOT NULL
-         AND s.inliers>=40 AND s.coverage>=0.15"
-    ).bind(VERSION).fetch_all(db).await.map_err(|e|e.to_string())?;
+         WHERE s.model_version=CASE WHEN m.mime_type LIKE 'video/%' THEN ? ELSE ? END AND m.download_status='completed' AND m.local_file_path IS NOT NULL
+         AND s.inliers>=12 AND s.coverage>=0.08"
+    ).bind(VERSION).bind(detail_cache::photo_pair_version()).fetch_all(db).await.map_err(|e|e.to_string())?;
     let mut seen = HashSet::new();
     for (sha, id, path, mime, raw, json, text, matches, inliers, coverage) in rows {
         if !matching.media.iter().any(|m| m.info.id == id) {
@@ -224,9 +235,14 @@ pub(super) async fn index(
             inliers: inliers.max(0) as usize,
             coverage: coverage as f32,
         };
-        if !strong(e) {
+        if !e.verified() {
             continue;
         }
+        let reader_version = if strong(e) {
+            READER_VERSION
+        } else {
+            RECTIFIED_VERSION
+        };
         if matching.orders.iter().any(|o| {
             o.hashes().any(|s| s == sha) && matching.identity_verified(&o.order.sub_barcode, &id)
         }) {
@@ -239,7 +255,7 @@ pub(super) async fn index(
         }
         let source = digest(&raw, variants.as_deref(), &text);
         let cached:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM artwork_identity_rechecks WHERE artwork_sha=? AND media_id=? AND model_version=? AND reader_version=? AND source_digest=?)")
-            .bind(&sha).bind(&id).bind(VERSION).bind(READER_VERSION).bind(&source).fetch_one(db).await.map_err(|e|e.to_string())?;
+            .bind(&sha).bind(&id).bind(VERSION).bind(reader_version).bind(&source).fetch_one(db).await.map_err(|e|e.to_string())?;
         if cached {
             continue;
         }
@@ -254,11 +270,21 @@ pub(super) async fn index(
         let media = frames::media_images(&file, &mime)
             .await
             .map_err(|e| e.code().to_string())?;
-        let words = recover(&art, &media, &raw, reader)
-            .await?
-            .unwrap_or_default();
+        let words = if mime.starts_with("video/") && media.len() < 2 {
+            Vec::new()
+        } else {
+            if strong(e) {
+                recover(&art, &media, &raw, reader)
+                    .await?
+                    .unwrap_or_default()
+            } else {
+                rectified::recover(&art, &media, reader)
+                    .await?
+                    .unwrap_or_default()
+            }
+        };
         sqlx::query("INSERT INTO artwork_identity_rechecks(artwork_sha,media_id,model_version,reader_version,source_digest,words) SELECT ?,id,?,?,?,? FROM telegram_media WHERE id=? AND download_status='completed' ON CONFLICT(artwork_sha,media_id,model_version,reader_version) DO UPDATE SET source_digest=excluded.source_digest,words=excluded.words")
-            .bind(&sha).bind(VERSION).bind(READER_VERSION).bind(source).bind(serde_json::to_string(&words).map_err(|e|e.to_string())?).bind(&id).execute(db).await.map_err(|e|e.to_string())?;
+            .bind(&sha).bind(VERSION).bind(reader_version).bind(source).bind(serde_json::to_string(&words).map_err(|e|e.to_string())?).bind(&id).execute(db).await.map_err(|e|e.to_string())?;
     }
     Ok(())
 }
@@ -314,6 +340,37 @@ mod tests {
             "Cooper"
         )
         .is_none());
+    }
+    #[test]
+    fn rectified_proof_still_requires_geometry_and_matching_source() {
+        let key = detail_cache::key("sha", "media");
+        let saved = Rechecks(HashMap::from([(
+            key,
+            ("source".into(), vec!["pryc".into()], true),
+        )]));
+        let e = Evidence {
+            matches: 21,
+            inliers: 21,
+            coverage: 0.23,
+        };
+        assert_eq!(
+            saved.get("sha", "media", "source", e),
+            Some(vec!["pryc".into()])
+        );
+        assert!(saved.get("sha", "media", "changed", e).is_none());
+        assert!(saved
+            .get(
+                "sha",
+                "media",
+                "source",
+                Evidence {
+                    coverage: 0.01,
+                    ..e
+                }
+            )
+            .is_none());
+        assert_ne!(signature("Pryc"), signature("Prye"));
+        assert_ne!(signature("Cooper"), signature("Coopers"));
     }
     #[tokio::test]
     async fn cache_is_pair_specific_versioned_and_invalidated_by_changed_ocr() {

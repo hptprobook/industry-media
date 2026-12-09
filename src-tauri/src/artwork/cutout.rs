@@ -29,9 +29,10 @@ pub fn on_white(image: &DynamicImage) -> RgbImage {
     })
 }
 
-/// Crops to the masked pixels; everything else, and the pale wall seen through cut-out metal,
-/// becomes white. `None` when hardly anything is left.
-fn product_only(picture: &RgbImage, mask: &[bool]) -> Option<DynamicImage> {
+/// Crop to the subject mask. Artwork/portable views remove pale wall pixels. Vision photo masks
+/// preserve pale material; predominantly silver subjects invert luminance to match dark artwork.
+/// Pixels outside the subject remain white. `None` when hardly anything is left.
+fn product_only(picture: &RgbImage, mask: &[bool], preserve_pale: bool) -> Option<DynamicImage> {
     let width = picture.width() as usize;
     let (mut left, mut top, mut right, mut bottom) = (usize::MAX, usize::MAX, 0, 0);
     for (at, _) in mask.iter().enumerate().filter(|(_, kept)| **kept) {
@@ -43,6 +44,16 @@ fn product_only(picture: &RgbImage, mask: &[bool]) -> Option<DynamicImage> {
         return None;
     }
     let white = Rgb([255, 255, 255]);
+    let selected = mask.iter().filter(|v| **v).count();
+    let pale_selected = picture
+        .pixels()
+        .zip(mask)
+        .filter(|(p, kept)| {
+            let [r, g, b] = p.0;
+            **kept && r.min(g).min(b) > 150 && r.max(g).max(b) - r.min(g).min(b) < 45
+        })
+        .count();
+    let silver = preserve_pale && pale_selected * 2 > selected;
     let mut ink = 0usize;
     let view = RgbImage::from_fn(
         (right - left + 1) as u32,
@@ -53,9 +64,14 @@ fn product_only(picture: &RgbImage, mask: &[bool]) -> Option<DynamicImage> {
             let [r, g, b] = pixel.0;
             let (low, high) = (r.min(g).min(b), r.max(g).max(b));
             let pale = low > 150 && high - low < 45;
-            if mask[y as usize * width + x as usize] && !pale {
+            if mask[y as usize * width + x as usize] && (preserve_pale || !pale) {
                 ink += 1;
-                pixel
+                if silver {
+                    let value = 255 - ((u16::from(r) + u16::from(g) + u16::from(b)) / 3) as u8;
+                    Rgb([value, value, value])
+                } else {
+                    pixel
+                }
             } else {
                 white
             }
@@ -99,35 +115,42 @@ fn sheet_design(image: &DynamicImage) -> Option<(DynamicImage, bool)> {
     }
     let ink: Vec<bool> = picture.pixels().map(|p| differs(&p.0)).collect();
     let (mask, decorated) = main_parts(&picture, &ink, true);
-    product_only(&picture, &mask).map(|view| (view, decorated))
+    product_only(&picture, &mask, false).map(|view| (view, decorated))
 }
 
 /// Preserve input coordinates for geometric localization while excluding common hardware.
 /// A detected bracket without a reliably separated face is not geometric evidence.
-pub(crate) fn matching_subject(
-    image: &DynamicImage,
-) -> Result<Option<(DynamicImage, [u32; 4])>, ()> {
+pub(crate) fn matching_subject(image: &DynamicImage) -> Option<(DynamicImage, [u32; 4])> {
     match hanging::focus(&on_white(image)) {
-        hanging::Focus::Absent => Ok(None),
-        hanging::Focus::Uncertain => Err(()),
-        hanging::Focus::Face { image, bounds } => {
-            Ok(Some((DynamicImage::ImageRgb8(image), bounds)))
+        hanging::Focus::Absent => None,
+        hanging::Focus::Hardware(clean) => {
+            let bounds = [0, 0, clean.width(), clean.height()];
+            Some((DynamicImage::ImageRgb8(clean), bounds))
         }
+        hanging::Focus::Face { image, bounds } => Some((DynamicImage::ImageRgb8(image), bounds)),
     }
 }
-fn suspended_face(image: &DynamicImage) -> Result<Option<DynamicImage>, ()> {
-    matching_subject(image).map(|found| {
-        found.map(|(image, [x0, y0, x1, y1])| image.crop_imm(x0, y0, x1 - x0, y1 - y0))
-    })
+
+/// The face of a sign that hangs from a bracket, without the bracket.
+fn suspended_face(image: &DynamicImage) -> Option<DynamicImage> {
+    match hanging::focus(&on_white(image)) {
+        hanging::Focus::Face {
+            image: face,
+            bounds: [x0, y0, x1, y1],
+        } => Some(DynamicImage::ImageRgb8(face).crop_imm(x0, y0, x1 - x0, y1 - y0)),
+        _ => None,
+    }
 }
 
 /// Keep the original, its cutout, and at most four separate panels from a design sheet.
 pub fn artwork_views(image: DynamicImage) -> Vec<DynamicImage> {
-    match suspended_face(&image) {
-        Ok(Some(face)) => return vec![face],
-        Err(()) => return vec![image], // extractor withholds uncertain hardware-only evidence
-        Ok(None) => {}
+    if let Some(face) = suspended_face(&image) {
+        return vec![face];
     }
+    let image = match hanging::focus(&on_white(&image)) {
+        hanging::Focus::Hardware(clean) => DynamicImage::ImageRgb8(clean),
+        _ => image,
+    };
     let mut extra = Vec::new();
     let mut panels = sheet::views(&image);
     if let Some((view, decorated)) = sheet_design(&image) {
@@ -226,17 +249,15 @@ fn main_parts(picture: &RgbImage, ink: &[bool], prefer_colour: bool) -> (Vec<boo
 /// macOS 14+ prefers Vision; other platforms (or a failed Vision request) use the portable
 /// border-connected background remover. The original picture is always embedded too.
 pub fn photo_view(image: &DynamicImage) -> Option<DynamicImage> {
-    match suspended_face(image) {
-        Ok(Some(face)) => return Some(face),
-        Err(()) => return None,
-        Ok(None) => {}
+    if let Some(face) = suspended_face(image) {
+        return Some(face);
     }
 
     #[cfg(target_os = "macos")]
     {
         let picture = on_white(image);
         if let Some(view) =
-            vision::subject_mask(&picture).and_then(|mask| product_only(&picture, &mask))
+            vision::subject_mask(&picture).and_then(|mask| product_only(&picture, &mask, true))
         {
             return Some(view);
         }
@@ -311,6 +332,8 @@ mod vision {
             // SAFETY: read after the request was performed.
             let found = unsafe { request.results() }?.firstObject()?;
             let instances = unsafe { found.allInstances() };
+            #[cfg(test)]
+            eprintln!("VISION INSTANCES {}", instances.count());
             let mut error: *mut NSError = std::ptr::null_mut();
             // SAFETY: the selector returns a +1 `CVPixelBufferRef` or null; released below.
             let buffer: *mut CVBuffer = unsafe {
@@ -358,9 +381,44 @@ mod vision {
     }
 }
 
+/// Original frames followed by product views and components with explicit parent relationships.
+/// White padding keeps a tightly cropped object's edges from becoming the splitter's background.
+pub(super) fn media_view_records(images: Vec<DynamicImage>) -> Vec<(DynamicImage, Option<usize>)> {
+    let mut records: Vec<_> = images.iter().cloned().map(|i| (i, None)).collect();
+    for image in &images {
+        let Some(view) = photo_view(image) else {
+            continue;
+        };
+        let pad = 10;
+        let mut canvas = RgbImage::from_pixel(
+            view.width() + 2 * pad,
+            view.height() + 2 * pad,
+            Rgb([255, 255, 255]),
+        );
+        image::imageops::overlay(&mut canvas, &on_white(&view), pad as i64, pad as i64);
+        let mut parts = sheet::objects(&view);
+        if parts.is_empty() {
+            parts = sheet::views(&DynamicImage::ImageRgb8(canvas));
+        }
+        let parent = records.len();
+        records.push((view, None));
+        if parts.len() > 1 {
+            records.extend(parts.into_iter().map(|p| (p, Some(parent))));
+        }
+    }
+    records
+}
+
+pub(super) fn media_views(images: Vec<DynamicImage>) -> Vec<DynamicImage> {
+    media_view_records(images)
+        .into_iter()
+        .map(|(image, _)| image)
+        .collect()
+}
+
 /// Separate OCR identities for multi-design sheets, preserving each panel's lettering.
 pub(super) fn text_panels(image: &DynamicImage) -> Vec<DynamicImage> {
-    if let Ok(Some(face)) = suspended_face(image) {
+    if let Some(face) = suspended_face(image) {
         return vec![face];
     }
     let panels = sheet::views(image);
@@ -368,5 +426,33 @@ pub(super) fn text_panels(image: &DynamicImage) -> Vec<DynamicImage> {
         panels
     } else {
         vec![image.clone()]
+    }
+}
+
+#[cfg(test)]
+mod silver_tests {
+    use super::*;
+    #[test]
+    fn preserves_silver_subject_and_its_holes_without_inverting_background() {
+        let mut picture = RgbImage::from_pixel(40, 40, Rgb([230, 230, 230]));
+        let mut mask = vec![false; 1600];
+        for y in 5..35 {
+            for x in 5..35 {
+                mask[y * 40 + x] = true;
+                picture.put_pixel(x as u32, y as u32, Rgb([200, 200, 200]));
+            }
+        }
+        for y in 15..25 {
+            for x in 15..25 {
+                picture.put_pixel(x, y, Rgb([0, 0, 0]));
+            }
+        }
+        let view = on_white(&product_only(&picture, &mask, true).unwrap());
+        assert_eq!(view.get_pixel(0, 0).0, [55, 55, 55]);
+        assert_eq!(view.get_pixel(12, 12).0, [255, 255, 255]);
+        // Colored metal keeps its original color and the outside of the mask stays white.
+        picture.put_pixel(6, 6, Rgb([120, 30, 20]));
+        let normal = on_white(&product_only(&picture, &mask, false).unwrap());
+        assert_eq!(normal.get_pixel(1, 1).0, [120, 30, 20]);
     }
 }

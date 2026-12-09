@@ -6,6 +6,7 @@ import type {
   SupplementOutcome,
   PackagingOverview,
   PackagingManualInput,
+  PackagingIgnoreInput,
   PackagingManualResult,
   AppConfig,
   UploadApproval,
@@ -81,6 +82,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 
 export const backend = {
   packagingList: (filter: string, limit: number, offset: number) => call<PackagingOverview>("packaging_list", { filter, limit, offset }),
+  packagingSetIgnored: (input: PackagingIgnoreInput) => call<number>("packaging_set_ignored", { input }),
   packagingScan: (rescan = false) => call<boolean>("packaging_scan", { rescan }),
   packagingUpload: (input: PackagingManualInput) => call<PackagingManualResult>("packaging_upload", { input }),
   telegramSetChatWorkflow: (input: { chatId: string; workflow: "media" | "packaging" }) => call<null>("telegram_set_chat_workflow", input),

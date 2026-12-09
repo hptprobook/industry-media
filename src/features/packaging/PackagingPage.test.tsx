@@ -1,22 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient } from "@tanstack/react-query";
 import { AppProviders } from "../../app/AppProviders";
-const mocks = vi.hoisted(() => ({ getConfig: vi.fn(), updateConfig: vi.fn(), packagingList: vi.fn(), packagingScan: vi.fn(), packagingUpload: vi.fn(), telegramMonitorStatus: vi.fn(), libraryThumbnail: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getConfig: vi.fn(), updateConfig: vi.fn(), packagingList: vi.fn(), packagingScan: vi.fn(), packagingUpload: vi.fn(), packagingSetIgnored: vi.fn(), telegramMonitorStatus: vi.fn(), libraryThumbnail: vi.fn() }));
 vi.mock("../../services/backend", async (orig) => ({ ...await orig<typeof import("../../services/backend")>(), backend: mocks }));
 import { PackagingPage } from "./PackagingPage";
 function show() { render(<AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><PackagingPage /></AppProviders>); }
 describe("PackagingPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.packagingSetIgnored.mockResolvedValue(1);
     mocks.getConfig.mockResolvedValue({ packagingAutoUploadEnabled: false, dryRun: true });
     mocks.updateConfig.mockResolvedValue({ packagingAutoUploadEnabled: true, dryRun: false });
     mocks.telegramMonitorStatus.mockResolvedValue({ chats: [{ chatId: "2", workflow: "packaging" }] });
     mocks.libraryThumbnail.mockResolvedValue(null);
     mocks.packagingList.mockResolvedValue({ status: { running: false, phase: "done", scanned: 1, uploaded: 0, held: 1, message: null },
       albums: { total: 1, items: [{ key: "1:2:g77", chatTitle: "Packing", messageDate: "2026-12-09", monitored: true,
-        photos: [{ mediaId: "one", mimeType: "image/jpeg", downloadStatus: "completed", state: "review", detectedCode: null, manualCode: null, reason: "Không thấy nhãn OrderID rõ ràng" }] }] } });
+        photos: [{ mediaId: "one", mimeType: "image/jpeg", downloadStatus: "completed", state: "review", ignored: false, detectedCode: null, manualCode: null, reason: "Không thấy nhãn OrderID rõ ràng" }] }] } });
   });
   it("enables the independent photo-only switch without uploading from a card", async () => {
     const user = userEvent.setup(); show();
@@ -36,4 +37,41 @@ describe("PackagingPage", () => {
     await user.click(button);
     await waitFor(() => expect(mocks.packagingUpload).toHaveBeenCalledWith({ albumKey: "1:2:g77", orderCode: "4244230949", mediaIds: ["one"] }));
   });
+  it("skips only selected photos without uploading or requiring an order code", async () => {
+    const value = await mocks.packagingList();
+    value.albums.items[0].photos.push({ ...value.albums.items[0].photos[0], mediaId: "two" });
+    mocks.packagingList.mockResolvedValue(value);
+    const user = userEvent.setup(); show();
+    const boxes = await screen.findAllByRole("checkbox", { name: "Chọn ảnh" });
+    await user.click(boxes[1] as HTMLElement);
+    await user.click(screen.getByRole("button", { name: "Bỏ qua đã chọn (1)" }));
+    await waitFor(() => expect(mocks.packagingSetIgnored).toHaveBeenCalledWith({ albumKey: "1:2:g77", mediaIds: ["one"], ignored: true }));
+    expect(mocks.packagingUpload).not.toHaveBeenCalled();
+  });
+  it("restores an ignored photo without making it eligible for upload before refresh", async () => {
+    const value = await mocks.packagingList(); value.albums.items[0].photos[0].ignored = true;
+    mocks.packagingList.mockResolvedValue(value);
+    const user = userEvent.setup(); show();
+    await user.click(await screen.findByRole("button", { name: "Khôi phục ảnh" }));
+    await waitFor(() => expect(mocks.packagingSetIgnored).toHaveBeenCalledWith({ albumKey: "1:2:g77", mediaIds: ["one"], ignored: false }));
+    expect(screen.queryByRole("button", { name: /Upload ảnh đã chọn/ })).toBeNull();
+    expect(mocks.packagingUpload).not.toHaveBeenCalled();
+  });
+  it("disables skip while the scanner/uploader is active", async () => {
+    const value = await mocks.packagingList(); value.status.running = true;
+    mocks.packagingList.mockResolvedValue(value); show();
+    expect(await screen.findByRole("button", { name: "Bỏ qua ảnh" })).toHaveProperty("disabled", true);
+  });
+
+  it("returns to the first page after skipping so the last page cannot become stranded", async () => {
+    const value = await mocks.packagingList(); value.albums.total = 11;
+    mocks.packagingList.mockResolvedValue(value);
+    const user = userEvent.setup(); show();
+    await user.click(within(await screen.findByTitle("2")).getByRole("button"));
+    await waitFor(() => expect(mocks.packagingList).toHaveBeenCalledWith("review", 10, 10));
+    await user.click(await screen.findByRole("button", { name: "Bỏ qua ảnh" }));
+    await waitFor(() => expect(mocks.packagingSetIgnored).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.packagingList).toHaveBeenLastCalledWith("review", 10, 0));
+  });
+
 });

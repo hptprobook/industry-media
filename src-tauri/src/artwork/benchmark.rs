@@ -81,3 +81,61 @@ async fn export_lighterglue_features() {
     }
     std::fs::write(task.join("features.json"),serde_json::to_vec(&serde_json::json!({"version":super::local_features::VERSION,"samples":samples,"native_baseline":pairs})).unwrap()).unwrap();
 }
+
+/// Opt-in, read-only: for every `CASES_DIR/<case>/art.png` against each other `*.png` in the same
+/// folder, prints the evidence of every artwork view, so a missed pair can be explained.
+#[test]
+#[ignore = "requires CASES_DIR; local images only"]
+fn explain_cases() {
+    use super::{cutout, frames, local_features::compare_views};
+    let model = Extractor::new().unwrap();
+    let mut dirs: Vec<_> = std::fs::read_dir(std::env::var("CASES_DIR").unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    for dir in dirs {
+        let load = |name: &str| frames::decode(&std::fs::read(dir.join(name)).unwrap()).unwrap();
+        let kind = |name: &str| match cutout::matching_subject(&load(name)) {
+            None => "absent",
+            Some((_, [0, 0, _, _])) => "hardware-or-face-at-origin",
+            Some(_) => "face",
+        };
+        println!(
+            "{} hanging check: art {} p1 {} p2 {}",
+            dir.file_name().unwrap().to_string_lossy(),
+            kind("art.png"),
+            kind("p1.png"),
+            kind("p2.png")
+        );
+        let views = cutout::artwork_views(load("art.png"));
+        let dims: Vec<_> = views.iter().map(|v| (v.width(), v.height())).collect();
+        let art: Vec<_> = views.iter().map(|v| model.extract(v).unwrap()).collect();
+        for name in ["p1.png", "p2.png"] {
+            let photo = load(name);
+            let mut photos = vec![photo.clone()];
+            photos.extend(cutout::photo_view(&photo));
+            let feats: Vec<_> = photos.iter().map(|v| model.extract(v).unwrap()).collect();
+            let per_view: Vec<_> = art
+                .iter()
+                .map(|a| {
+                    feats
+                        .iter()
+                        .map(|b| {
+                            let e = super::local_features::compare(a, b).unwrap();
+                            format!("{}/{}", e.inliers, e.matches)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let best = compare_views(&art, &feats).unwrap();
+            println!(
+                "{} {name}: best inliers {} matches {} cov {:.2} verified {} | views {dims:?} | photo points {:?} | per view {per_view:?}",
+                dir.file_name().unwrap().to_string_lossy(),
+                best.inliers, best.matches, best.coverage, best.verified(),
+                feats.iter().map(|f| f.points.len()).collect::<Vec<_>>()
+            );
+        }
+    }
+}

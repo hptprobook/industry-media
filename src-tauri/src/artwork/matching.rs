@@ -31,7 +31,17 @@ impl Picture {
                     super::personalization::meaningful(&super::personalization::tokens(v))
                 });
         if needs_text {
-            super::personalization::verify(&variants, media)
+            // For one design the original full-resolution reading is authoritative. A later crop
+            // may lose a letter (OPEN -> PEN), and must not overwrite that complete identity.
+            if variants.len() <= 1
+                && super::personalization::meaningful(&super::personalization::tokens(
+                    &self.raw_text,
+                ))
+            {
+                super::personalization::verify(&[self.raw_text.clone()], media)
+            } else {
+                super::personalization::verify(&variants, media)
+            }
         } else {
             Some(Vec::new())
         }
@@ -94,6 +104,25 @@ mod tests {
     }
 
     #[test]
+    fn single_panel_crop_cannot_replace_open_with_pen_or_cooper_with_coopers() {
+        let mut m = fixture(vec![
+            "We".into(),
+            "are".into(),
+            "OPEN".into(),
+            "WELCOME".into(),
+        ]);
+        m.orders[0].pictures[0].variants = Some(vec!["We are PEN WELCOME".into()]);
+        m.media[0].text = "We are O PEN WELCOME".into();
+        assert!(m.identity_verified("order", "look-alike"));
+        m.media[0].text = "We are PEN WELCOME".into();
+        assert!(!m.identity_verified("order", "look-alike"));
+        m.orders[0].pictures[0].raw_text = "Cooper".into();
+        m.orders[0].pictures[0].variants = Some(vec!["Coopers".into()]);
+        m.media[0].text = "Coopers".into();
+        assert!(!m.identity_verified("order", "look-alike"));
+    }
+
+    #[test]
     fn cooper_recheck_restores_strong_pair_but_does_not_waive_changed_name_or_geometry() {
         let mut m = fixture(vec!["Cooper".into()]);
         m.media[0].text = "loopes".into();
@@ -108,6 +137,14 @@ mod tests {
             },
         );
         assert!(m.ranked(&m.orders[0]).is_empty());
+        let display = m.display_candidates(&m.orders[0]);
+        assert_eq!(display.len(), 2);
+        assert!(display.iter().all(|(_, review)| *review));
+        assert!(m.ranked(&m.orders[0]).is_empty());
+        let review = m.lettering_review(&m.orders[0]);
+        assert_eq!(review.len(), 2);
+        assert_eq!(review[0].media.info.id, "look-alike");
+        assert!(!m.identity_verified("order", "look-alike"));
         let picture = &m.orders[0].pictures[0];
         m.rechecks = super::super::identity_recheck::Rechecks::fixture(
             "sha",
@@ -462,6 +499,58 @@ impl Matching {
                         .is_some_and(|e| e.verified())
             })
         })
+    }
+
+    /// Album-only review candidates. These must never feed automatic ownership or upload.
+    pub(crate) fn lettering_review(&self, order: &OrderArtwork) -> Vec<Ranked<'_>> {
+        let mut found = self.candidates(order);
+        found.retain_mut(|item| {
+            if self.identity_verified(&order.order.sub_barcode, &item.media.info.id) {
+                return false;
+            }
+            let best = order
+                .pictures
+                .iter()
+                .filter(|p| self.identity_words(p, item.media).is_none())
+                .filter_map(|p| {
+                    self.detail
+                        .pairs
+                        .get(&super::detail_cache::key(&p.sha, &item.media.info.id))
+                })
+                .filter(|e| e.verified())
+                .map(|e| e.inliers)
+                .max();
+            item.detail_matches = best;
+            item.words.clear();
+            item.similarity = None;
+            best.is_some() && item.media.info.confirmed_sub_barcode.is_none()
+        });
+        found.sort_by_key(|r| std::cmp::Reverse(r.detail_matches));
+        found
+    }
+
+    /// UI-only merge. Automatic matching continues to consume ranked() exclusively.
+    pub(crate) fn display_candidates(&self, order: &OrderArtwork) -> Vec<(Ranked<'_>, bool)> {
+        let mut shown: Vec<_> = service::shown(self.ranked(order))
+            .into_iter()
+            .map(|r| {
+                let review = !order.pictures.is_empty()
+                    && !self.identity_verified(&order.order.sub_barcode, &r.media.info.id);
+                (r, review)
+            })
+            .collect();
+        let existing: std::collections::HashSet<_> =
+            shown.iter().map(|(r, _)| r.media.info.id.clone()).collect();
+        shown.extend(
+            service::shown(self.lettering_review(order))
+                .into_iter()
+                .filter(|r| !existing.contains(&r.media.info.id))
+                .map(|r| (r, true)),
+        );
+        for (i, (r, _)) in shown.iter_mut().enumerate() {
+            r.rank = (i + 1) as u32;
+        }
+        shown
     }
 
     /// Only OCR, geometrically verified XFeat matches and the user's confirmations are shown.

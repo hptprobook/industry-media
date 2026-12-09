@@ -111,7 +111,7 @@ pub(super) fn view(image: &DynamicImage) -> Option<DynamicImage> {
         return None;
     }
     let (mask, _) = main_parts(&picture, &foreground, false);
-    product_only(&picture, &mask)
+    product_only(&picture, &mask, false)
 }
 
 #[cfg(test)]

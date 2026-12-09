@@ -63,6 +63,7 @@ const COMMANDS: &[&str] = &[
     "packaging_list",
     "packaging_scan",
     "packaging_upload",
+    "packaging_set_ignored",
     "telegram_set_chat_workflow",
 ];
 

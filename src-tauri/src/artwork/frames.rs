@@ -9,7 +9,7 @@ use std::time::Duration;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use tokio::process::Command;
 
-const VIDEO_FRAMES: u32 = 6;
+pub(super) const VIDEO_FRAMES: u32 = 2;
 const FRAME_MAX_WIDTH: u32 = 960;
 const FFMPEG_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SIDE: u32 = 10_000;
@@ -181,6 +181,17 @@ async fn sample(path: &Path, count: u32) -> Result<Vec<DynamicImage>, FrameError
 #[cfg(test)]
 mod tests {
     use super::find_in;
+
+    #[tokio::test]
+    #[ignore = "requires VIDEO_FRAME_SAMPLE and local FFmpeg; no network"]
+    async fn two_frames_and_preview_use_the_same_first_sample() {
+        let file = std::path::PathBuf::from(std::env::var("VIDEO_FRAME_SAMPLE").unwrap());
+        let images = super::video_frames(&file).await.unwrap();
+        assert_eq!(images.len(), 2);
+        let still = super::video_still(&file).await.unwrap();
+        assert_eq!(images[0].to_rgb8(), still.to_rgb8());
+        assert!(images.iter().all(|i| i.width() <= 960));
+    }
 
     #[test]
     fn takes_the_first_folder_that_has_the_tool() {

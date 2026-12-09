@@ -194,7 +194,7 @@ Trong data dir: `config.json`, `db/app.sqlite`, `sessions/` (0700), `media/origi
 
 ## Bản cài Windows
 
-GitHub Actions (`.github/workflows/windows.yml`) build file cài NSIS khi push lên `main` (trừ khi chỉ đổi tài liệu), hoặc bấm *Run workflow*. Tải file `.exe` ở [Releases](https://github.com/hptprobook/industry-media/releases/latest) (không cần đăng nhập), hoặc ở trang lần chạy, mục *Artifacts* → `industry-media-windows`. File chưa ký số. Bản Windows đọc chữ bằng PP-OCRv6 medium (PaddleOCR) đóng gói sẵn trong bộ cài, không cần Python hoặc tải model lần đầu; macOS vẫn dùng Vision. Model nặng 139 MB và không nằm trong git: trước khi chạy `cargo test` (mọi hệ điều hành) hoặc build trên Windows/Linux, chạy `node scripts/fetch-ocr-models.mjs`. Chưa kiểm chứng OCR trên máy Windows thật; bộ cài kèm sẵn FFmpeg bản LGPL (`ffmpeg/NOTICE.md` trong thư mục cài), không cần cài thêm hay chỉnh `PATH`.
+GitHub Actions (`.github/workflows/windows.yml`) build file cài NSIS khi push lên `main` (trừ khi chỉ đổi tài liệu), hoặc bấm *Run workflow*. Tải file `.exe` ở [Releases](https://github.com/hptprobook/industry-media/releases/latest) (không cần đăng nhập), hoặc ở trang lần chạy, mục *Artifacts* → `industry-media-windows`. File chưa ký số. Cả macOS, Windows và Linux đọc chữ bằng PP-OCRv6 medium (PaddleOCR) đóng gói sẵn trong app, không cần Python hoặc tải model lần đầu. Apple Vision trên Mac chỉ còn dùng để tách nền sản phẩm. Model nặng 139 MB và không nằm trong git: trước khi chạy `cargo test` (mọi hệ điều hành) hoặc build trên mọi hệ điều hành, chạy `node scripts/fetch-ocr-models.mjs`. Chưa kiểm chứng OCR trên máy Windows thật; bộ cài kèm sẵn FFmpeg bản LGPL (`ffmpeg/NOTICE.md` trong thư mục cài), không cần cài thêm hay chỉnh `PATH`.
 
 ## Ảnh đóng gói theo OrderID
 
@@ -233,7 +233,7 @@ Lựa chọn thủ công và file đã upload/duyệt được giữ. Khi bạn 
 
 Artwork có chữ cá nhân hóa phải khớp đủ nội dung chữ đã đọc của một mẫu; điểm hình học không được bù cho tên sai. Các mẫu trên sheet nhiều thiết kế được OCR riêng. Không dùng khoảng cách sửa1–2ký tự của tên làm bằng chứng xác nhận; nội dung thiếu/khác/đọc chưa rõ được giữ lại để kiểm tra. Không lấy đủ4ảnh bằng cách thêm media chưa đủ bằng chứng. Một lựa chọn thủ công vẫn giữ gán, nhưng tự upload cả bộ sẽ đợi xác minh chữ đầy đủ.
 
-Với cụm giá treo gắn tường nhận diện được, app tách mặt biển và loại giá treo khỏi đặc trưng của artwork, ảnh và frame video; ảnh gốc vẫn dùng để xem. Không giữ một view giá treo làm bằng chứng dự phòng. Nhận ra giá nhưng chưa tách chắc mặt biển thì không chấm điểm hình học từ view đó. Cache đặc trưng mới sẽ được tính lại khi quét.
+Với cụm giá treo gắn tường nhận diện được, app tách mặt biển và loại giá treo khỏi đặc trưng của artwork, ảnh và frame video; ảnh gốc vẫn dùng để xem. Không giữ một view giá treo làm bằng chứng dự phòng. Nhận ra giá nhưng chưa tách được mặt biển thì che riêng giá và giữ các phần sản phẩm khác, kể cả chi tiết nhỏ; không dùng lại ảnh nguyên có giá làm dự phòng. Cache đặc trưng mới sẽ được tính lại khi quét.
 
 Ảnh chụp chung nhiều mẫu hợp lệ trong cùng artwork cũng được chấp nhận khi đọc được các nội dung hoàn chỉnh, tách biệt. Không xem khác tên giữa các mẫu đã có trong artwork là sai. Nội dung bị tráo tên hoặc trộn giữa các mẫu vẫn không được xác minh.
 
@@ -241,3 +241,14 @@ Với cụm giá treo gắn tường nhận diện được, app tách mặt bi�
 
 
 Khi hình học mạnh (ít nhất 40 inlier, tỷ lệ đồng thuận 65%, phủ 15%) nhưng OCR loại cặp, app đọc lại sát từng dòng chữ ở tối đa 5 view. Với sheet một thiết kế, OCR gốc của artwork phải được một lần đọc mới xác nhận; ảnh thành phẩm cần ít nhất hai lần đọc trùng đủ chữ, video cần đa số frame (tối thiểu hai frame) xác nhận. Không dùng edit-distance để tự sửa tên. Kết quả chỉ áp dụng cho đúng cặp artwork/media, được cache và mất hiệu lực khi OCR hoặc phiên bản model/reader đổi; không sửa OCR gốc hay tự lấy media cùng album. Sheet nhiều mẫu giữ luồng xác minh từng mẫu hiện có.
+
+
+Khi chuyển từ Apple Vision sang PaddleOCR trên Mac, app bỏ cache chữ cũ và kết quả đọc lại chữ theo cặp đúng một lần. Model XFeat/điểm hình học, media đã chọn thủ công, xác nhận upload và dữ liệu album được giữ. Quét lại để đọc chữ bằng engine mới; đổi engine không tự bảo đảm mọi mẫu miss sẽ ghép được.
+
+
+Video lấy hai frame ở25% và75% thời lượng, dùng chung cho OCR và so hình. Không tự lấy thêm frame. Khi đọc lại chữ theo frame, cả hai frame phải xác nhận đầy đủ chữ; chỉ giải mã được một frame thì bước đọc lại này chưa đủ để xác nhận. Bản cập nhật làm mới riêng cache video một lần, không xóa lựa chọn hay media đã upload.
+
+
+Media cũng hiển thị các file đã khớp hình nhưng chưa xác minh chữ, với nhãn **Hình khớp, cần kiểm tra chữ**. Có thể chọn từng file thủ công; nhóm này bị loại khỏi **Khớp hết**, tự gán và tự upload. Những file đã xác minh vẫn giữ luồng hiện có.
+
+Đơn còn media đã gán được ưu tiên ở đầu trang Media, kể cả khi không còn trong bản danh sách hàng chờ vừa đồng bộ. Đơn giữ lại theo lựa chọn được coi là ngoài hàng chờ tự động; app không tự suy ra trạng thái hiện tại của đơn.

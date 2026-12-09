@@ -126,6 +126,11 @@ pub fn verify(variants: &[String], media: &str) -> Option<Vec<String>> {
         .filter(|v| meaningful(v))
         .collect();
     for variant in &expected {
+        // OCR splits cursive words or apostrophes differently: require the complete same ordered
+        // letters/digits, never an edit-distance/name substitution or a partial prefix.
+        if observed.concat() == variant.concat() {
+            return Some(variant.clone());
+        }
         let mut seen = HashSet::new();
         if observed.iter().all(|word| {
             segment(word, variant).is_some_and(|found| {
@@ -212,6 +217,20 @@ mod tests {
         assert!(verify(&art, "").is_none());
         assert!(verify(&art, "DanFeist Extra Mile Award 2026 AdamCogdill").is_some());
     }
+    #[test]
+    fn whitespace_and_apostrophes_do_not_change_identity_but_letters_still_do() {
+        assert!(verify(&["We are OPEN WELCOME".into()], "We are O PEN WELCOME").is_some());
+        assert!(verify(&["Merry Christmas Y'all".into()], "Merry Christmas Yall").is_some());
+        assert!(verify(
+            &["MaryBeth HOLY SPIRIT AT GEIST".into()],
+            "Mary Beth HOLY SPIRIT AT GEIST"
+        )
+        .is_some());
+        assert!(verify(&["We are OPEN WELCOME".into()], "We are PEN WELCOME").is_none());
+        assert!(verify(&["Cooper".into()], "Coopers").is_none());
+        assert!(verify(&["Adam Cogdill".into()], "Jeff Haidex").is_none());
+    }
+
     #[test]
     fn vertical_surnames_survive_and_family_alone_is_not_an_identity() {
         assert_eq!(

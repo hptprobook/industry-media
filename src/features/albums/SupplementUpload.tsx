@@ -1,11 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { App, Button, Card, Flex, Input, Tag, Typography } from "antd";
 import { useSupplementCheck, useSupplementUpload } from "../../hooks/queries";
 import { QueryError } from "../../components/QueryError";
 import { Notify } from "../../components/Notify";
 
-export function SupplementUpload({ albumKey, mediaIds, disabled }: {
-  albumKey: string; mediaIds: string[]; disabled: boolean;
+export function SupplementUpload({ albumKey, mediaIds, disabled, compact = false, onBusyChange }: {
+  albumKey: string; mediaIds: string[]; disabled: boolean; compact?: boolean;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const [code, setCode] = useState("");
   const check = useSupplementCheck();
@@ -23,10 +24,10 @@ export function SupplementUpload({ albumKey, mediaIds, disabled }: {
     && check.variables.mediaIds.length === mediaIds.length
     && check.variables.mediaIds.every((id) => mediaIds.includes(id));
   const plan = valid ? check.data : undefined;
-  const busy = disabled || check.isPending || upload.isPending;
-  return <Card size="small" title="Bổ sung ảnh còn sót">
-    <Flex vertical gap={8}>
-      <Typography.Text type="secondary">Chọn ảnh trong album, nhập mã để tìm cả đơn đã qua Media hoặc QC Pass. Ảnh được thêm vào đơn và đồng bộ CRM; giữ nguyên trạng thái duyệt, không yêu cầu chọn thêm video.</Typography.Text>
+  const pending = check.isPending || upload.isPending;
+  const busy = disabled || pending;
+  useEffect(() => { onBusyChange?.(pending); return () => onBusyChange?.(false); }, [onBusyChange, pending]);
+  const content = <Flex vertical gap={8}>
       <Flex gap={8} wrap>
         <Input aria-label={`Mã đơn bổ sung ${albumKey}`} placeholder="Nhập mã đơn đã upload Media" value={code}
           style={{ width: 280 }} disabled={busy} onChange={(event) => setCode(event.target.value)} />
@@ -44,6 +45,6 @@ export function SupplementUpload({ albumKey, mediaIds, disabled }: {
       </>}
       {check.error && <QueryError error={check.error} title="Không tìm/kiểm tra được đơn" />}
       {upload.error && <QueryError error={upload.error} title="Chưa bổ sung được ảnh" />}
-    </Flex>
-  </Card>;
+    </Flex>;
+  return compact ? content : <Card size="small" title="Bổ sung ảnh còn sót">{content}</Card>;
 }

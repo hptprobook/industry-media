@@ -564,4 +564,28 @@ describe("ArtworkPage", () => {
     expect(within(progress).getByText("Đang chạy")).toBeTruthy();
     expect(within(progress).queryByText("Tạm dừng")).toBeNull();
   });
+  it("shows geometry-only review files and excludes them from Khớp hết", async () => {
+    const list=await mocks.artworkOrders();
+    mocks.artworkOrders.mockResolvedValue({...list,items:[{...list.items[0],words:["NIGHTOWL"],photos:[
+      {...photo("safe",1,false),words:["NIGHTOWL"]},
+      {...photo("review",2,false),needsReview:true,detailMatches:32},
+    ]}]});
+    render(<AppProviders client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><ArtworkPage /></AppProviders>);
+    expect(await screen.findByText("Hình khớp, cần kiểm tra chữ")).toBeTruthy();
+    expect(screen.getAllByRole("button",{name:"Đúng ảnh đơn này"})).toHaveLength(2);
+    await userEvent.click(screen.getByRole("button",{name:"Khớp hết (1)"}));
+    await waitFor(()=>expect(mocks.artworkConfirmAll).toHaveBeenCalledWith({subBarcode:"SB-1",picks:[{mediaId:"safe",rank:1,similarity:0.84}]}));
+  });
+
+  it("keeps every geometry-only file manual when no lettering is verified", async () => {
+    const list=await mocks.artworkOrders();
+    mocks.artworkOrders.mockResolvedValue({...list,items:[{...list.items[0],words:["NIGHTOWL"],photos:[1,2,3].map((rank)=>({...photo(`review-${rank}`,rank,false),needsReview:true,detailMatches:30}))}]});
+    render(<AppProviders client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><ArtworkPage /></AppProviders>);
+    expect(await screen.findAllByText("Hình khớp, cần kiểm tra chữ")).toHaveLength(3);
+    expect(screen.queryByRole("button",{name:/Khớp hết/})).toBeNull();
+    expect(mocks.artworkConfirmAll).not.toHaveBeenCalled();
+    expect(mocks.artworkConfirm).not.toHaveBeenCalled();
+    expect(screen.getAllByRole("button",{name:"Đúng ảnh đơn này"})).toHaveLength(3);
+  });
+
 });

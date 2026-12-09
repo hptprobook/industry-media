@@ -12,7 +12,7 @@ use super::local_features::{self, Evidence, Extractor, Features, SHORTLIST};
 use super::matching::Matching;
 use super::{cutout, frames, sync};
 
-async fn model() -> Result<Arc<Extractor>, String> {
+pub(super) async fn model() -> Result<Arc<Extractor>, String> {
     static MODEL: tokio::sync::OnceCell<Arc<Extractor>> = tokio::sync::OnceCell::const_new();
     MODEL
         .get_or_try_init(|| async {
@@ -67,13 +67,39 @@ async fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+pub(super) fn photo_pair_version() -> String {
+    format!("{}:photo-tone128-v1", local_features::VERSION)
+}
+fn pair_version(mime: &str) -> String {
+    if mime.starts_with("video/") {
+        local_features::VERSION.into()
+    } else {
+        photo_pair_version()
+    }
+}
+async fn reuse_verified_photo_scores(db: &SqlitePool) -> Result<(), String> {
+    sqlx::query("INSERT OR IGNORE INTO artwork_pair_scores(artwork_sha,media_id,model_version,matches,inliers,coverage)
+        SELECT s.artwork_sha,s.media_id,?,s.matches,s.inliers,s.coverage FROM artwork_pair_scores s
+        JOIN telegram_media m ON m.id=s.media_id WHERE s.model_version=? AND m.mime_type NOT LIKE 'video/%'
+        AND s.inliers>=12 AND s.inliers>=0.35*s.matches AND s.coverage>=0.08")
+        .bind(photo_pair_version()).bind(local_features::VERSION).execute(db).await.map_err(|e|e.to_string())?;
+    Ok(())
+}
+
 pub async fn load(db: &SqlitePool) -> crate::core::AppResult<Scores> {
     let rows: Vec<(String, String, i64, i64, f64)> = sqlx::query_as(
         "SELECT s.artwork_sha,s.media_id,s.matches,s.inliers,s.coverage
          FROM artwork_pair_scores s JOIN telegram_media m ON m.id=s.media_id
-         WHERE s.model_version=? AND m.download_status='completed'",
+         WHERE m.download_status='completed' AND (
+           s.model_version=CASE WHEN m.mime_type LIKE 'video/%' THEN ? ELSE ? END
+           OR (m.mime_type NOT LIKE 'video/%' AND s.model_version=? AND s.inliers>=12
+               AND s.inliers>=0.35*s.matches AND s.coverage>=0.08
+               AND NOT EXISTS(SELECT 1 FROM artwork_pair_scores newer WHERE newer.artwork_sha=s.artwork_sha AND newer.media_id=s.media_id AND newer.model_version=?)))",
     )
     .bind(local_features::VERSION)
+    .bind(photo_pair_version())
+    .bind(local_features::VERSION)
+    .bind(photo_pair_version())
     .fetch_all(db)
     .await?;
     Ok(Scores {
@@ -93,7 +119,13 @@ pub async fn load(db: &SqlitePool) -> crate::core::AppResult<Scores> {
     })
 }
 
-async fn save(db: &SqlitePool, sha: &str, id: &str, evidence: Evidence) -> Result<(), String> {
+async fn save(
+    db: &SqlitePool,
+    sha: &str,
+    id: &str,
+    mime: &str,
+    evidence: Evidence,
+) -> Result<(), String> {
     sqlx::query(
         "INSERT INTO artwork_pair_scores
         (artwork_sha,media_id,model_version,matches,inliers,coverage)
@@ -103,7 +135,7 @@ async fn save(db: &SqlitePool, sha: &str, id: &str, evidence: Evidence) -> Resul
     )
     .bind(sha)
     .bind(id)
-    .bind(local_features::VERSION)
+    .bind(pair_version(mime))
     .bind(evidence.matches as i64)
     .bind(evidence.inliers as i64)
     .bind(evidence.coverage as f64)
@@ -113,9 +145,37 @@ async fn save(db: &SqlitePool, sha: &str, id: &str, evidence: Evidence) -> Resul
     Ok(())
 }
 
+/// Sampling is part of a video's feature cache key; photos keep their existing cached features.
+pub(super) fn media_feature_id(id: &str, mime: &str) -> String {
+    if mime.starts_with("video/") {
+        format!("media:{id}:video{}", frames::VIDEO_FRAMES)
+    } else {
+        format!("media:{id}")
+    }
+}
+
 /// Removes descriptors of deleted local media. Pair metadata is pruned at the next sync.
 pub async fn remove_media(cache: &Path, id: &str) {
-    let _ = tokio::fs::remove_file(feature_path(cache, &format!("media:{id}"))).await;
+    let _ = tokio::fs::remove_file(feature_path(cache, &format!("media:{id}:tone128"))).await;
+    for mime in ["image/jpeg", "video/mp4"] {
+        let _ = tokio::fs::remove_file(feature_path(cache, &media_feature_id(id, mime))).await;
+    }
+}
+
+fn binary_view(image: &image::DynamicImage) -> image::DynamicImage {
+    let rgb = image.to_rgb8();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(
+        rgb.width(),
+        rgb.height(),
+        |x, y| {
+            let value = if rgb.get_pixel(x, y).0.iter().any(|&c| c < 128) {
+                0
+            } else {
+                255
+            };
+            image::Rgb([value, value, value])
+        },
+    ))
 }
 
 async fn features(
@@ -135,16 +195,30 @@ async fn features(
         .await
         .map_err(|e| e.code().to_string())?;
     let is_artwork = id.starts_with("art:");
+    let tone128 = id.ends_with(":tone128");
     let found = tokio::task::spawn_blocking(move || {
-        let images = if is_artwork {
-            images.into_iter().flat_map(cutout::artwork_views).collect()
-        } else {
+        let records: Vec<_> = if is_artwork {
             images
+                .into_iter()
+                .flat_map(cutout::artwork_views)
+                .map(|i| (i, None))
+                .collect()
+        } else {
+            cutout::media_view_records(images)
         };
-        images
+        records
             .iter()
-            .map(|image| model.extract(image))
-            .collect::<Result<Vec<_>, _>>()
+            .map(|(image, parent)| {
+                let image = if tone128 {
+                    binary_view(image)
+                } else {
+                    image.clone()
+                };
+                let mut f = model.extract(&image)?;
+                f.component_of = *parent;
+                Ok(f)
+            })
+            .collect::<Result<Vec<_>, String>>()
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -155,7 +229,7 @@ async fn features(
 /// Second look for a product that is small in the frame: crop both pictures around the agreeing
 /// points and compare again, with the design taken off its sheet and then with the whole artwork.
 /// `artwork` and `frames_seen` are the descriptors of those two files.
-async fn closer_look(
+pub(super) async fn closer_look(
     model: Arc<Extractor>,
     artwork: Arc<Vec<Features>>,
     frames_seen: Arc<Vec<Features>>,
@@ -183,6 +257,11 @@ async fn closer_look(
         .await
         .map_err(decode)?;
     tokio::task::spawn_blocking(move || {
+        let images = if frames_seen.len() > images.len() {
+            cutout::media_views(images)
+        } else {
+            images
+        };
         let Some(whole) = drawings.first() else {
             return Ok(None);
         };
@@ -237,6 +316,7 @@ async fn index_some(
     tokio::fs::create_dir_all(root(cache))
         .await
         .map_err(|e| e.to_string())?;
+    reuse_verified_photo_scores(db).await?;
     let mut matching = Matching::load(db).await.map_err(|e| e.code().to_string())?;
     if exhaustive {
         let reconsider:Vec<String>=sqlx::query_scalar("SELECT a.media_id FROM artwork_confirmations a WHERE a.assignment_source='automatic' AND a.approved_at IS NULL AND NOT EXISTS(SELECT 1 FROM uploaded_media u WHERE u.media_id=a.media_id)")
@@ -327,7 +407,7 @@ async fn index_some(
                         }
                     }
                 }
-                let media_key = format!("media:{id}");
+                let media_key = media_feature_id(id, mime);
                 if unavailable.contains(&media_key) {
                     continue;
                 }
@@ -365,11 +445,40 @@ async fn index_some(
                     } else {
                         sync::thumb_path(cache, sha)
                     };
-                    match closer_look(model.clone(), a, b, &drawing, &path, mime).await {
+                    match closer_look(model.clone(), a.clone(), b, &drawing, &path, mime).await {
                         Ok(Some(found)) => best = found,
                         Ok(None) => {}
                         Err(e) if exhaustive => return Err(e),
                         Err(e) => tracing::warn!(error = %e, "closer look failed"),
+                    }
+                }
+                if !best.verified() && !mime.starts_with("video/") {
+                    let tone_key = format!("media:{id}:tone128");
+                    if !memory.contains_key(&tone_key) && !unavailable.contains(&tone_key) {
+                        let path = crate::storage::safe_join(media_dir, relative)
+                            .map_err(|e| e.code().to_string())?;
+                        match features(model.clone(), cache, &tone_key, &path, mime).await {
+                            Ok(found) => {
+                                memory.insert(tone_key.clone(), Arc::new(found));
+                            }
+                            Err(e) if exhaustive => return Err(e),
+                            Err(_) => {
+                                unavailable.insert(tone_key.clone());
+                            }
+                        }
+                    }
+                    if let Some(tone) = memory.get(&tone_key).cloned() {
+                        let a = a.clone();
+                        let candidate = tokio::task::spawn_blocking(move || {
+                            local_features::compare_views(&a, &tone)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())??;
+                        if (candidate.verified(), candidate.inliers)
+                            > (best.verified(), best.inliers)
+                        {
+                            best = candidate;
+                        }
                     }
                 }
                 // A cleanup may have removed this media while the CPU worker was running.
@@ -381,7 +490,7 @@ async fn index_some(
                     remove_media(cache, id).await;
                     continue;
                 }
-                save(db, sha, id, best).await?;
+                save(db, sha, id, mime, best).await?;
                 scores.pairs.insert(pair_key, best);
                 changed += 1;
             }
@@ -397,16 +506,28 @@ async fn index_some(
 
 /// Extract once, then share these descriptors between shortlist summaries and geometry.
 pub async fn extract_images(images: Vec<image::DynamicImage>) -> Result<Vec<Features>, String> {
+    extract(images, false).await
+}
+async fn extract(images: Vec<image::DynamicImage>, media: bool) -> Result<Vec<Features>, String> {
     static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let permit = SLOT.acquire().await.map_err(|e| e.to_string())?;
     let model = model().await?;
     let count = images.len();
     let started = std::time::Instant::now();
     let found = tokio::task::spawn_blocking(move || {
-        images
+        let records: Vec<_> = if media {
+            cutout::media_view_records(images)
+        } else {
+            images.into_iter().map(|i| (i, None)).collect()
+        };
+        records
             .iter()
-            .map(|image| model.extract(image))
-            .collect::<Result<Vec<_>, _>>()
+            .map(|(image, parent)| {
+                let mut f = model.extract(image)?;
+                f.component_of = *parent;
+                Ok(f)
+            })
+            .collect::<Result<Vec<_>, String>>()
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -433,7 +554,7 @@ pub async fn cache_images(
     tokio::fs::create_dir_all(root(cache))
         .await
         .map_err(|e| e.to_string())?;
-    let found = extract_images(images).await?;
+    let found = extract(images, id.starts_with("media:")).await?;
     write(&path, &found).await?;
     Ok(found)
 }
@@ -738,6 +859,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn new_photo_policy_reuses_valid_evidence_but_retries_old_misses() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::database::open(&dir.path().join("test.sqlite"))
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO telegram_chats(account_id,chat_id,kind,title) VALUES(1,2,'group','test')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        for (n, id, mime) in [
+            (1, "good", "image/jpeg"),
+            (2, "miss", "image/jpeg"),
+            (3, "video", "video/mp4"),
+        ] {
+            sqlx::query("INSERT INTO telegram_media(id,account_id,chat_id,message_id,message_date,media_type,mime_type,download_status) VALUES(?,1,2,?,'2026-12-09',?,?, 'completed')")
+                .bind(id).bind(n).bind(if mime.starts_with("video/"){"video"}else{"photo"}).bind(mime).execute(&db).await.unwrap();
+            sqlx::query("INSERT INTO artwork_pair_scores VALUES('sha',?,?,20,?,0.5)")
+                .bind(id)
+                .bind(local_features::VERSION)
+                .bind(if id == "miss" { 0 } else { 18 })
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        let before = load(&db).await.unwrap();
+        assert_eq!(before.pairs.len(), 2);
+        assert!(!before.pairs.contains_key(&key("sha", "miss")));
+        reuse_verified_photo_scores(&db).await.unwrap();
+        let copied: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM artwork_pair_scores WHERE model_version=?")
+                .bind(photo_pair_version())
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(copied, 1);
+        save(
+            &db,
+            "sha",
+            "miss",
+            "image/jpeg",
+            Evidence {
+                matches: 13,
+                inliers: 13,
+                coverage: 0.2,
+            },
+        )
+        .await
+        .unwrap();
+        let after = load(&db).await.unwrap();
+        assert_eq!(after.pairs.len(), 3);
+        assert!(after.pairs[&key("sha", "miss")].verified());
+    }
+
+    #[tokio::test]
     async fn evidence_is_shared_by_screens_and_removed_with_media() {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::database::open(&dir.path().join("app.sqlite"))
@@ -757,7 +934,7 @@ mod tests {
             inliers: 18,
             coverage: 0.5,
         };
-        save(&db, "sha", "m", evidence).await.unwrap();
+        save(&db, "sha", "m", "image/jpeg", evidence).await.unwrap();
         let loaded = load(&db).await.unwrap();
         assert!(loaded.pairs[&key("sha", "m")].verified());
         let thumbnail = |_: &str| dir.path().join("preview.jpg");
@@ -768,7 +945,7 @@ mod tests {
         crate::telegram::library::delete(&db, &dirs, &["m".into()])
             .await
             .unwrap();
-        save(&db, "sha", "m", evidence).await.unwrap();
+        save(&db, "sha", "m", "image/jpeg", evidence).await.unwrap();
         assert!(load(&db).await.unwrap().pairs.is_empty());
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artwork_pair_scores")
             .fetch_one(&db)

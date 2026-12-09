@@ -4,8 +4,13 @@ use image::{Rgb, RgbImage};
 
 pub(super) enum Focus {
     Absent,
-    Uncertain,
-    Face { image: RgbImage, bounds: [u32; 4] },
+    /// A bracket was found but no face below it. Dimension lines and the bases of bookends look
+    /// like one, so only detected hardware is cleared to the border background; other pixels remain.
+    Hardware(RgbImage),
+    Face {
+        image: RgbImage,
+        bounds: [u32; 4],
+    },
 }
 struct Part {
     x0: usize,
@@ -160,7 +165,35 @@ pub(super) fn focus(picture: &RgbImage) -> Focus {
         })
         .max_by_key(|(_, p)| p.area());
     let Some((_, body)) = body else {
-        return Focus::Uncertain;
+        let mut hardware = vec![false; ink.len()];
+        for (_, part) in &brackets {
+            for &at in &part.pixels {
+                hardware[at] = true;
+            }
+        }
+        // Opening shrinks thin edges. Cover the one-pixel fringe as well, without following
+        // chains into another object or discarding a small product elsewhere in the image.
+        let hardware: Vec<bool> = (0..ink.len())
+            .map(|at| neighbours(at, w, h).any(|next| hardware[next]))
+            .collect();
+        let (sx, sy) = (
+            picture.width() as f32 / w as f32,
+            picture.height() as f32 / h as f32,
+        );
+        return Focus::Hardware(RgbImage::from_fn(
+            picture.width(),
+            picture.height(),
+            |x, y| {
+                let at = ((y as f32 / sy) as usize).min(h - 1) * w
+                    + ((x as f32 / sx) as usize).min(w - 1);
+                if hardware[at] {
+                    // White paint on a gray sheet would leave a recognizable white bracket.
+                    Rgb(background)
+                } else {
+                    *picture.get_pixel(x, y)
+                }
+            },
+        ));
     };
     // Recover fine strokes from the original threshold, bounded to the body's box. The closed
     // face is seeded independently of the bracket, so chains cannot lead back into the arm.
@@ -222,6 +255,34 @@ mod tests {
         })
     }
     #[test]
+    fn keeps_a_small_product_even_when_other_ink_is_below_three_percent() {
+        let mut picture = drawing(false);
+        // This object is too small/narrow to qualify as the suspended sign face.
+        for y in 360..480 {
+            for x in 270..300 {
+                picture.put_pixel(x, y, Rgb([30, 90, 180]));
+            }
+        }
+        for picture in [picture.clone(), image::imageops::flip_horizontal(&picture)] {
+            let Focus::Hardware(clean) = focus(&picture) else {
+                panic!("hardware not found")
+            };
+            let x = if picture.get_pixel(50, 80) == &Rgb([0, 0, 0]) {
+                50
+            } else {
+                512 - 1 - 50
+            };
+            assert_eq!(*clean.get_pixel(x, 80), Rgb([220, 220, 220]));
+            let x = if picture.get_pixel(285, 420) == &Rgb([30, 90, 180]) {
+                285
+            } else {
+                512 - 1 - 285
+            };
+            assert_eq!(*clean.get_pixel(x, 420), Rgb([30, 90, 180]));
+        }
+    }
+
+    #[test]
     fn drops_the_bracket_on_either_side_and_does_not_keep_hardware_only() {
         for picture in [
             drawing(true),
@@ -247,7 +308,14 @@ mod tests {
             assert_eq!(*image.get_pixel(512 - 50, 80), Rgb([255, 255, 255]));
             assert_ne!(*image.get_pixel(285, 420), Rgb([255, 255, 255]));
         }
-        assert!(matches!(focus(&drawing(false)), Focus::Uncertain));
+        // Hardware alone is not a face: restore the background, leaving no bracket silhouette.
+        let Focus::Hardware(clean) = focus(&drawing(false)) else {
+            panic!("hardware not noticed");
+        };
+        assert_eq!(*clean.get_pixel(50, 80), Rgb([220, 220, 220]));
+        assert_eq!(*clean.get_pixel(200, 50), Rgb([220, 220, 220]));
+        assert_eq!(*clean.get_pixel(500, 600), Rgb([220, 220, 220]));
+        assert!(matches!(focus(&clean), Focus::Absent));
         assert!(matches!(
             focus(&RgbImage::from_pixel(512, 640, Rgb([220, 220, 220]))),
             Focus::Absent

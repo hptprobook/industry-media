@@ -218,17 +218,11 @@ fn write_jpeg(image: &DynamicImage, path: &Path, side: u32) -> std::io::Result<(
 }
 
 /// The pictures followed by the product-only view of those that have one.
-async fn with_views(
-    mut pictures: Vec<DynamicImage>,
-    view: fn(&DynamicImage) -> Option<DynamicImage>,
-) -> Result<Vec<DynamicImage>, Outcome> {
-    tokio::task::spawn_blocking(move || {
-        let views: Vec<_> = pictures.iter().filter_map(view).collect();
-        pictures.extend(views);
-        pictures
-    })
-    .await
-    .map_err(|_| Outcome::Retry("ARTWORK_CUTOUT_FAILED".into()))
+#[cfg(test)]
+async fn with_media_views(pictures: Vec<DynamicImage>) -> Result<Vec<DynamicImage>, Outcome> {
+    tokio::task::spawn_blocking(move || cutout::media_views(pictures))
+        .await
+        .map_err(|_| Outcome::Retry("ARTWORK_CUTOUT_FAILED".into()))
 }
 
 async fn with_artwork_views(image: DynamicImage) -> Result<Vec<DynamicImage>, Outcome> {
@@ -538,7 +532,7 @@ pub(super) async fn index_media(
         let result = match pictures_of(media_dir, &item).await {
             Ok(images) => {
                 write_media_thumb(&images, cache_dir, &item.id)?;
-                let images = with_views(images, cutout::photo_view).await?;
+                let images = with_media_views(images).await?;
                 match embedding.embed(images).await {
                     Ok(vectors) => Ok(vectors),
                     Err(e) => Err(e.code()),
@@ -635,9 +629,12 @@ async fn process_media(
                 .map_err(local)?;
         }
         if needs_vectors.contains(&id) {
-            let pictures = with_views(images, cutout::photo_view).await?;
             match embedding
-                .cache_and_embed(pictures, cache, &format!("media:{id}"))
+                .cache_and_embed(
+                    images,
+                    cache,
+                    &super::detail_cache::media_feature_id(&id, &item.mime_type),
+                )
                 .await
             {
                 Ok(vectors) => store::save_media(db, &id, Ok(&vectors))

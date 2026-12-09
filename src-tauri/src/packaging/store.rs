@@ -1,4 +1,4 @@
-use crate::core::AppResult;
+use crate::core::{AppError, AppResult};
 use serde::Serialize;
 use sqlx::SqlitePool;
 use std::collections::BTreeMap;
@@ -10,6 +10,7 @@ pub struct Photo {
     pub mime_type: String,
     pub download_status: String,
     pub state: String,
+    pub ignored: bool,
     pub detected_code: Option<String>,
     pub manual_code: Option<String>,
     pub reason: Option<String>,
@@ -64,7 +65,7 @@ pub async fn albums(
     let rows:Vec<Row>=sqlx::query_as(
         "SELECT m.account_id,m.chat_id,m.grouped_id,m.message_id,c.title AS chat_title,m.message_date,(c.monitored=1 AND c.workflow='packaging') AS monitored,
            m.id AS media_id,m.mime_type,m.download_status,m.local_file_path,
-           COALESCE(p.state,'pending') AS state,p.detected_code,p.manual_code,p.reason,p.scan_version,
+           COALESCE(p.state,'pending') AS state,COALESCE(p.ignored,0) AS ignored,p.detected_code,p.manual_code,p.reason,p.scan_version,
            COALESCE(p.last_attempt_ms,0) AS last_attempt_ms
          FROM telegram_media m JOIN telegram_chats c ON c.account_id=m.account_id AND c.chat_id=m.chat_id
          LEFT JOIN packaging_results p ON p.media_id=m.id
@@ -95,10 +96,14 @@ pub async fn albums(
         });
         items[index].photos.push(row.photo);
     }
-    items.retain(|a| match filter {
-        "uploaded" => a.photos.iter().all(|p| p.state == "uploaded"),
-        "review" => a.photos.iter().any(|p| p.state != "uploaded"),
-        _ => true,
+    items.retain_mut(|album| {
+        album.photos.retain(|photo| match filter {
+            "uploaded" => photo.state == "uploaded",
+            "review" => photo.state != "uploaded" && !photo.ignored,
+            "ignored" => photo.ignored,
+            _ => true,
+        });
+        !album.photos.is_empty()
     });
     let total = items.len();
     Ok(Page {
@@ -118,11 +123,11 @@ pub async fn pending(db: &SqlitePool, account: i64) -> AppResult<Vec<Photo>> {
           AND m.mime_type LIKE 'image/%' AND m.download_status='completed' AND m.local_file_path IS NOT NULL")
         .bind(account).execute(db).await?;
     Ok(sqlx::query_as("SELECT m.id AS media_id,m.mime_type,m.download_status,m.local_file_path,
-        p.state,p.detected_code,p.manual_code,p.reason,p.scan_version,p.last_attempt_ms
+        p.state,p.ignored,p.detected_code,p.manual_code,p.reason,p.scan_version,p.last_attempt_ms
         FROM telegram_media m JOIN telegram_chats c ON c.account_id=m.account_id AND c.chat_id=m.chat_id
         JOIN packaging_results p ON p.media_id=m.id WHERE m.account_id=? AND c.workflow='packaging'
         AND c.monitored=1 AND m.mime_type LIKE 'image/%' AND m.download_status='completed'
-        AND m.local_file_path IS NOT NULL AND p.state<>'uploaded' ORDER BY m.message_date,m.message_id")
+        AND m.local_file_path IS NOT NULL AND p.state<>'uploaded' AND p.ignored=0 ORDER BY m.message_date,m.message_id")
         .bind(account).fetch_all(db).await?)
 }
 
@@ -132,13 +137,13 @@ pub async fn scan_result(db: &SqlitePool, id: &str, result: Result<String, &str>
         Err(e) => (None, Some(e), "review"),
     };
     sqlx::query("UPDATE packaging_results SET detected_code=?,reason=?,state=CASE WHEN manual_code IS NULL THEN ? ELSE 'ready' END,
-        scan_version=? WHERE media_id=? AND state<>'uploaded'")
+        scan_version=? WHERE media_id=? AND state<>'uploaded' AND ignored=0")
         .bind(code).bind(reason).bind(state).bind(super::order_id::VERSION).bind(id).execute(db).await?;
     Ok(())
 }
 
 pub async fn hold(db: &SqlitePool, id: &str, reason: &str) -> AppResult<()> {
-    sqlx::query("UPDATE packaging_results SET state='review',reason=?,last_attempt_ms=? WHERE media_id=? AND state<>'uploaded'")
+    sqlx::query("UPDATE packaging_results SET state='review',reason=?,last_attempt_ms=? WHERE media_id=? AND state<>'uploaded' AND ignored=0")
         .bind(reason).bind(crate::jobs::now_ms()).bind(id).execute(db).await?;
     Ok(())
 }
@@ -148,6 +153,59 @@ pub async fn busy(db: &SqlitePool, account: i64) -> AppResult<bool> {
         AND monitored=1 AND workflow='packaging' AND backfill_remaining>0)
         OR EXISTS(SELECT 1 FROM telegram_media m JOIN telegram_chats c ON c.account_id=m.account_id AND c.chat_id=m.chat_id
         WHERE m.account_id=?1 AND c.workflow='packaging' AND c.monitored=1 AND m.mime_type LIKE 'image/%'
-        AND m.download_status IN ('pending','downloading'))")
+        AND m.download_status IN ('pending','downloading')
+        AND NOT EXISTS(SELECT 1 FROM packaging_results p WHERE p.media_id=m.id AND p.ignored=1))")
         .bind(account).fetch_one(db).await?)
+}
+
+/// Only explicit files of this account and Telegram album may change. No remote mutations.
+pub async fn set_ignored(
+    db: &SqlitePool,
+    account: i64,
+    album_key: &str,
+    ids: &[String],
+    ignored: bool,
+) -> AppResult<usize> {
+    if ids.is_empty()
+        || ids.len() > 10
+        || ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len()
+    {
+        return Err(AppError::Validation("Chọn 1–10 ảnh khác nhau".into()));
+    }
+    let mut tx = db.begin().await?;
+    for id in ids {
+        let row: Option<(i64, Option<i64>, i64, String)> = sqlx::query_as(
+            "SELECT m.chat_id,m.grouped_id,m.message_id,COALESCE(p.state,'pending')
+             FROM telegram_media m JOIN telegram_chats c ON c.account_id=m.account_id AND c.chat_id=m.chat_id
+             LEFT JOIN packaging_results p ON p.media_id=m.id
+             WHERE m.id=? AND m.account_id=? AND (c.workflow='packaging' OR p.media_id IS NOT NULL)
+             AND m.mime_type LIKE 'image/%' AND m.download_status<>'skipped'")
+            .bind(id).bind(account).fetch_optional(&mut *tx).await?;
+        let Some((chat, group, message, state)) = row else {
+            return Err(AppError::Validation(
+                "Ảnh không thuộc tài khoản/album đóng gói".into(),
+            ));
+        };
+        let key = format!(
+            "{account}:{chat}:{}",
+            group
+                .map(|g| format!("g{g}"))
+                .unwrap_or_else(|| format!("m{message}"))
+        );
+        if key != album_key || state == "uploaded" {
+            return Err(AppError::Validation(
+                "Ảnh không thuộc album hoặc đã upload; tải lại danh sách".into(),
+            ));
+        }
+        sqlx::query(
+            "INSERT INTO packaging_results(media_id,ignored) VALUES(?,?)
+            ON CONFLICT(media_id) DO UPDATE SET ignored=excluded.ignored,last_attempt_ms=0",
+        )
+        .bind(id)
+        .bind(ignored)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(ids.len())
 }

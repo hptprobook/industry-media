@@ -1,7 +1,7 @@
 //! Explicit append-only album uploads. Never completes Media, resets QC, deletes remote media or likes Telegram.
 use super::{Failure, FilePlan, Verdict};
 use crate::core::{AppError, AppResult};
-use crate::industry::client::{validate_code, validate_object_id, MediaUpload};
+use crate::industry::client::{validate_object_id, validate_order_code, MediaUpload};
 use crate::industry::dto::{permission, MediaCapture};
 use crate::industry::token::AccessToken;
 use crate::industry::{IndustryClient, IndustryError};
@@ -88,7 +88,7 @@ pub async fn check(
     account: i64,
     input: &Input,
 ) -> AppResult<Plan> {
-    validate_code(&input.pw_order_id, "mã đơn")?;
+    validate_order_code(&input.pw_order_id, "mã đơn")?;
     if input.media_ids.is_empty()
         || input.media_ids.len() > 10
         || input.media_ids.iter().collect::<HashSet<_>>().len() != input.media_ids.len()

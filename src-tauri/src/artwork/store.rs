@@ -477,7 +477,7 @@ pub async fn media_vectors(db: &SqlitePool) -> AppResult<Vec<MediaVectors>> {
          LEFT JOIN media_texts t ON t.media_id = m.id
          JOIN telegram_chats c ON c.account_id = m.account_id AND c.chat_id = m.chat_id
          LEFT JOIN artwork_confirmations a ON a.media_id = m.id
-         WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id) AND (e.vectors IS NOT NULL OR t.text IS NOT NULL)
+         WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id) AND (e.vectors IS NOT NULL OR t.text IS NOT NULL OR a.media_id IS NOT NULL)
          ORDER BY m.message_date DESC, m.message_id DESC",
     )
     .bind(MODEL_VERSION)
@@ -508,12 +508,25 @@ pub async fn media_vectors(db: &SqlitePool) -> AppResult<Vec<MediaVectors>> {
 /// Every waiting order: fetched-by-code ones first, then the order of the Industry queue. Paging
 /// happens after matching, which decides what goes on top.
 pub async fn orders(db: &SqlitePool) -> AppResult<Vec<OrderRef>> {
-    Ok(sqlx::query_as(
+    let mut orders: Vec<OrderRef> = sqlx::query_as(
         "SELECT sub_barcode, pw_order_id, order_name, product_type, sku, pinned
          FROM artwork_orders ORDER BY pinned DESC, position",
     )
     .fetch_all(db)
-    .await?)
+    .await?;
+    // Queue refresh may remove the order while its manually chosen local media are still here.
+    // Keep that choice visible, but outside the automatic queue; remote status is not inferred.
+    let retained:Vec<OrderRef>=sqlx::query_as(
+        "SELECT a.sub_barcode,MAX(a.pw_order_id) AS pw_order_id,NULL AS order_name,NULL AS product_type,NULL AS sku,1 AS pinned
+         FROM artwork_confirmations a JOIN telegram_media m ON m.id=a.media_id
+         WHERE m.download_status='completed' AND a.sub_barcode IS NOT NULL
+         AND NOT EXISTS(SELECT 1 FROM artwork_orders o WHERE o.sub_barcode=a.sub_barcode)
+         AND EXISTS(SELECT 1 FROM telegram_chats c WHERE c.account_id=m.account_id AND c.chat_id=m.chat_id AND c.workflow='media')
+         AND NOT EXISTS(SELECT 1 FROM supplement_media s WHERE s.media_id=m.id)
+         GROUP BY a.sub_barcode ORDER BY MAX(a.confirmed_at) DESC"
+    ).fetch_all(db).await?;
+    orders.extend(retained);
+    Ok(orders)
 }
 
 /// Stops offering this media for this order.

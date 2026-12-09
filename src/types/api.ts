@@ -454,6 +454,7 @@ export interface ArtworkOrder {
 }
 
 export interface ArtworkPhoto {
+  needsReview?: boolean;
   detailMatches?: number | null;
   mediaId: string;
   rank: number;
@@ -508,6 +509,7 @@ export interface AlbumAssigned {
 }
 
 export interface AlbumSuggestion {
+  needsReview?: boolean;
   detailMatches?: number | null;
   subBarcode: string;
   similarity: number | null;
@@ -599,7 +601,9 @@ export interface OrderMedia {
   siblings: MediaRef[];
 }
 
+export interface PackagingIgnoreInput { albumKey: string; mediaIds: string[]; ignored: boolean }
 export interface PackagingPhoto {
+  ignored: boolean;
   mediaId: string;
   mimeType: string;
   downloadStatus: string;

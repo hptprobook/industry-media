@@ -5,6 +5,7 @@ import type {
   SupplementInput,
   SupplementOutcome,
   PackagingManualInput,
+  PackagingIgnoreInput,
   IndustryLoginInput,
   PendingMediaQuery,
   TelegramCredentialsInput,
@@ -432,7 +433,7 @@ export function useLibraryDelete() {
   return useMutation({
     mutationFn: (ids: string[]) => backend.libraryDelete(ids),
     onSettled: () => {
-      for (const key of [["library", "list"], ["albums"], ["telegram"], ["artwork"]]) {
+      for (const key of [["library", "list"], ["albums"], ["telegram"], ["artwork"], ["orderMedia"]]) {
         void qc.invalidateQueries({ queryKey: key });
       }
     },
@@ -477,5 +478,12 @@ export function useSupplementUpload(onSuccess?: (result: SupplementOutcome) => v
   return useMutation({ mutationFn: (input: SupplementInput) => backend.supplementUpload(input), retry: false,
     ...(onSuccess ? { onSuccess } : {}),
     onSettled: () => refreshAfterUpload(qc),
+  });
+}
+
+export function usePackagingSetIgnored() {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: (input: PackagingIgnoreInput) => backend.packagingSetIgnored(input), retry: false,
+    onSettled: () => Promise.all(["packaging", "audit"].map((key) => qc.invalidateQueries({ queryKey: [key] }))),
   });
 }

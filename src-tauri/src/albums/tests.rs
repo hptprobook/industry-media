@@ -73,6 +73,21 @@ async fn albums_follow_telegram_and_orders_are_given_per_file() {
     let album = list(&db, 10, 0).await.unwrap().0.remove(2);
     let given = album.files[0].assigned.as_ref().unwrap();
     assert_eq!(given.pw_order_id.as_deref(), Some("PW-B"));
+    let retained = crate::artwork::matching::Matching::load(&db).await.unwrap();
+    let b = retained
+        .orders
+        .iter()
+        .find(|o| o.order.sub_barcode == "B")
+        .unwrap();
+    assert!(
+        b.order.pinned,
+        "retained assignments cannot enter the automatic queue"
+    );
+    assert_eq!(
+        retained.ranked(b).len(),
+        2,
+        "chosen files remain visible before text/features exist"
+    );
 
     // All or nothing.
     assert!(assign(&db, "A", &["alone".into(), "late".into()])

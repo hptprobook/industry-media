@@ -453,6 +453,56 @@ a {
   flex-wrap: wrap;
   margin-bottom: 18px;
 }
+.artwork-auto-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f6f8fa;
+  white-space: nowrap;
+}
+.artwork-auto-toggle label {
+  font-weight: 600;
+  cursor: pointer;
+}
+.artwork-auto-toggle.is-enabled {
+  border-color: #8bc9bd;
+  background: #edf8f4;
+  color: #0f766e;
+}
+.artwork-automation-status {
+  margin-bottom: 10px;
+}
+.artwork-overview .artwork-toolbar {
+  margin-bottom: 12px;
+}
+.artwork-overview .metric-grid-compact {
+  padding: 4px 0;
+}
+.artwork-overview .metric-grid-compact .metric {
+  gap: 2px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.artwork-overview .metric-value {
+  font-size: 22px;
+}
+.artwork-overview .scan-progress-grid {
+  margin-top: 12px;
+  gap: 10px;
+}
+.artwork-overview .progress-panel {
+  padding: 10px 12px;
+}
+.artwork-overview .progress-heading {
+  margin-bottom: 4px;
+}
+.artwork-overview .resource-footer {
+  margin-top: 8px;
+}
 .artwork-toolbar .ant-input-search {
   width: min(360px, 100%);
 }

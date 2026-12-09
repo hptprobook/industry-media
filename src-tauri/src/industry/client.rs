@@ -165,6 +165,17 @@ pub fn validate_code(value: &str, label: &str) -> IndustryResult<()> {
     }
 }
 
+/// An order code as Industry stores it, which can hold a space inside ("4233768137-1- ITC"). It is
+/// only sent as an encoded query value, so a space is safe; nothing that could change a path is.
+pub fn validate_order_code(value: &str, label: &str) -> IndustryResult<()> {
+    let inner_space = value == value.trim() && !value.contains("  ");
+    if inner_space && validate_code(&value.replace(' ', "-"), label).is_ok() {
+        Ok(())
+    } else {
+        Err(IndustryError::InvalidInput(format!("{label} không hợp lệ")))
+    }
+}
+
 /// Mongo ObjectId (24 hex chars).
 pub fn validate_object_id(value: &str) -> IndustryResult<()> {
     if value.len() == 24 && value.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -211,6 +222,10 @@ mod tests {
         assert!(validate_code("../etc", "x").is_err());
         assert!(validate_code("a/b", "x").is_err());
         assert!(validate_code("a?b", "x").is_err());
+        assert!(validate_order_code("4233768137-1- ITC", "x").is_ok());
+        assert!(validate_order_code(" 42", "x").is_err());
+        assert!(validate_order_code("a b/c", "x").is_err());
+        assert!(validate_order_code("a  b", "x").is_err());
         assert!(validate_object_id("65f0a1b2c3d4e5f6a7b8c9d0").is_ok());
         assert!(validate_object_id("65f0").is_err());
         let mut q = PendingMediaQuery {

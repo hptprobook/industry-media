@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-packaging-set-ignored"
+description = "Enables the packaging_set_ignored command without any pre-configured scope."
+commands.allow = ["packaging_set_ignored"]
+
+[[permission]]
+identifier = "deny-packaging-set-ignored"
+description = "Denies the packaging_set_ignored command without any pre-configured scope."
+commands.deny = ["packaging_set_ignored"]

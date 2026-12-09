@@ -25,3 +25,6 @@ pub mod text_match;
 mod benchmark;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod miss_regression;

@@ -89,6 +89,7 @@ const MAX_PICKS: usize = 100;
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Photo {
+    pub needs_review: bool,
     pub detail_matches: Option<usize>,
     pub media_id: String,
     pub rank: u32,
@@ -142,11 +143,17 @@ pub async fn artwork_orders(
     let cache = &state.paths.artwork_cache_dir;
     let matching = Matching::load_with_details(&state.db, cache).await?;
     let total = i64::try_from(matching.orders.len()).unwrap_or(i64::MAX);
-    let matches: Vec<_> = matching
+    let mut matches: Vec<_> = matching
         .orders
         .iter()
-        .map(|order| (order, service::shown(matching.ranked(order))))
+        .map(|order| (order, matching.display_candidates(order)))
         .collect();
+    // A manually chosen order remains above suggestion-only cards, including retained orders.
+    matches.sort_by_key(|(_, ranked)| {
+        !ranked
+            .iter()
+            .any(|(r, _)| r.media.info.confirmed_sub_barcode.is_some())
+    });
     let page = service::matched_first(
         matches,
         |(_, ranked)| ranked.is_empty(),
@@ -156,9 +163,10 @@ pub async fn artwork_orders(
     let mut items = Vec::new();
     for (order, ranked) in page {
         let mut photos = Vec::new();
-        for found in ranked {
+        for (found, needs_review) in ranked {
             let info = &found.media.info;
             photos.push(Photo {
+                needs_review,
                 detail_matches: found.detail_matches,
                 media_id: info.id.clone(),
                 rank: found.rank,

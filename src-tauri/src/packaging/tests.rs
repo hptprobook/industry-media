@@ -257,3 +257,101 @@ async fn request_is_idempotent_and_review_survives_group_rerouting() {
     assert!(store::pending(&db, 1).await.unwrap().is_empty());
     assert!(dir.path().join("one").exists());
 }
+
+#[tokio::test]
+async fn ignored_photo_survives_restart_and_never_scans_or_uploads_until_restored() {
+    let (dir, db, mock, token) = fixture("qc").await;
+    photo(&db, dir.path(), "two", 2, Some(77)).await;
+    store::set_ignored(&db, 1, "1:2:g77", &["one".into()], true)
+        .await
+        .unwrap();
+    store::scan_result(&db, "one", Err("late scan"))
+        .await
+        .unwrap();
+    store::hold(&db, "one", "late upload").await.unwrap();
+    db.close().await;
+    let db = crate::database::open(&dir.path().join("test.sqlite"))
+        .await
+        .unwrap();
+    let pending = store::pending(&db, 1).await.unwrap();
+    assert_eq!(
+        pending
+            .iter()
+            .map(|p| p.media_id.as_str())
+            .collect::<Vec<_>>(),
+        ["two"]
+    );
+    let review = store::albums(&db, 1, "review", 10, 0).await.unwrap();
+    assert_eq!(review.items[0].photos.len(), 1);
+    assert_eq!(review.items[0].photos[0].media_id, "two");
+    let ignored = store::albums(&db, 1, "ignored", 10, 0).await.unwrap();
+    assert_eq!(ignored.items[0].photos[0].media_id, "one");
+    assert!(ignored.items[0].photos[0].ignored);
+    assert_eq!(ignored.items[0].photos[0].state, "ready");
+    assert!(crate::upload::packaging::send(
+        &db,
+        dir.path(),
+        &mock,
+        &token,
+        "https://example.test",
+        1,
+        "one",
+        CODE
+    )
+    .await
+    .is_err());
+    assert!(!mock.calls().contains(&"upload_media"));
+    assert!(dir.path().join("one").exists());
+    store::set_ignored(&db, 1, "1:2:g77", &["one".into()], false)
+        .await
+        .unwrap();
+    assert_eq!(store::pending(&db, 1).await.unwrap().len(), 2);
+    assert!(store::albums(&db, 1, "ignored", 10, 0)
+        .await
+        .unwrap()
+        .items
+        .is_empty());
+}
+
+#[tokio::test]
+async fn skip_validates_whole_selection_account_and_album_before_committing() {
+    let (dir, db, _, _) = fixture("qc").await;
+    photo(&db, dir.path(), "other", 3, None).await;
+    for (account, key, ids) in [
+        (2, "1:2:g77", vec!["one".into()]),
+        (1, "1:2:m3", vec!["one".into()]),
+        (1, "1:2:g77", vec!["one".into(), "other".into()]),
+        (1, "1:2:g77", vec!["one".into(), "one".into()]),
+    ] {
+        assert!(store::set_ignored(&db, account, key, &ids, true)
+            .await
+            .is_err());
+        let ignored: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM packaging_results WHERE ignored=1")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(ignored, 0);
+    }
+    sqlx::query("UPDATE packaging_results SET state='uploaded' WHERE media_id='one'")
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(store::set_ignored(&db, 1, "1:2:g77", &["one".into()], true)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn ignored_pending_download_does_not_block_the_packaging_queue() {
+    let (_dir, db, _, _) = fixture("qc").await;
+    sqlx::query("UPDATE telegram_media SET download_status='pending' WHERE id='one'")
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(store::busy(&db, 1).await.unwrap());
+    store::set_ignored(&db, 1, "1:2:g77", &["one".into()], true)
+        .await
+        .unwrap();
+    assert!(!store::busy(&db, 1).await.unwrap());
+}

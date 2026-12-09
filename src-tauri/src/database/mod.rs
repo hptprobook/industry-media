@@ -81,6 +81,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn two_frame_migration_clears_video_evidence_but_preserves_photo_and_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("frames.sqlite")).await.unwrap();
+        sqlx::query(
+            "INSERT INTO telegram_chats(account_id,chat_id,kind,title) VALUES(1,2,'group','test')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        for (id, kind, mime, n) in [
+            ("v", "video", "video/mp4", 1),
+            ("p", "photo", "image/jpeg", 2),
+        ] {
+            sqlx::query("INSERT INTO telegram_media(id,account_id,chat_id,message_id,message_date,media_type,mime_type) VALUES(?,1,2,?,'2026-12-09',?,?)").bind(id).bind(n).bind(kind).bind(mime).execute(&db).await.unwrap();
+            sqlx::query("INSERT INTO media_texts(media_id,text) VALUES(?,'name')")
+                .bind(id)
+                .execute(&db)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO media_embeddings(media_id,model_version,vectors,frame_count) VALUES(?,'model',X'00',6)").bind(id).execute(&db).await.unwrap();
+            sqlx::query("INSERT INTO artwork_pair_scores VALUES('art',?,'model',50,50,0.3)")
+                .bind(id)
+                .execute(&db)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO artwork_identity_rechecks VALUES('art',?,'model','reader','digest','[]')").bind(id).execute(&db).await.unwrap();
+            sqlx::query("INSERT INTO artwork_confirmations(media_id,sub_barcode,model_version) VALUES(?,'chosen','model')").bind(id).execute(&db).await.unwrap();
+        }
+        sqlx::raw_sql(include_str!(
+            "../../migrations/20261209000024_two_video_frames.sql"
+        ))
+        .execute(&db)
+        .await
+        .unwrap();
+        for sql in [
+            "SELECT media_id FROM media_texts",
+            "SELECT media_id FROM media_embeddings",
+            "SELECT media_id FROM artwork_pair_scores",
+            "SELECT media_id FROM artwork_identity_rechecks",
+        ] {
+            let ids: Vec<String> = sqlx::query_scalar(sql).fetch_all(&db).await.unwrap();
+            assert_eq!(ids, ["p"]);
+        }
+        let choices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artwork_confirmations")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(choices, 2);
+    }
+
+    #[tokio::test]
     async fn reopening_is_idempotent() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.sqlite");

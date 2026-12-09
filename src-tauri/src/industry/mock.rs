@@ -259,7 +259,7 @@ impl IndustryClient for MockIndustryClient {
         token: &AccessToken,
         pw_order_id: &str,
     ) -> IndustryResult<serde_json::Value> {
-        validate_code(pw_order_id, "pwOrderId")?;
+        validate_order_code(pw_order_id, "pwOrderId")?;
         let s = self.enter("get_order_detail")?;
         Self::require(&s, token, &[permission::ORDERS_READ])?;
         if let Some(detail) = s.details.get(pw_order_id) {

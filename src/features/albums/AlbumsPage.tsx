@@ -1,7 +1,10 @@
 import { SupplementUpload } from "./SupplementUpload";
 import { useRef, useState } from "react";
 import {
+  App,
   Button,
+  Collapse,
+  Tooltip,
   Card,
   Checkbox,
   Empty,
@@ -13,6 +16,9 @@ import {
   Tag,
   Typography,
 } from "antd";
+import { DeleteOutlined, UploadOutlined } from "@ant-design/icons";
+import { useUploadQueue } from "../upload/UploadQueue";
+import { toBackendError } from "../../services/backend";
 import dayjs from "dayjs";
 import { QueryError } from "../../components/QueryError";
 import { VideoThumb } from "../../components/VideoThumb";
@@ -20,6 +26,7 @@ import {
   useAlbumAssign,
   useAlbums,
   useLibraryThumbnail,
+  useLibraryDelete,
 } from "../../hooks/queries";
 import type {
   Album,
@@ -29,7 +36,7 @@ import type {
 } from "../../types/api";
 
 const PAGE_SIZE = 10;
-const SIZE = 280;
+const SIZE = 240;
 
 export function AlbumsPage() {
   const [page, setPage] = useState(1);
@@ -112,6 +119,12 @@ function AlbumCard({
   const [selected, setSelected] = useState<string[]>([]);
   const [order, setOrder] = useState<string>();
   const assign = useAlbumAssign();
+  const remove = useLibraryDelete();
+  const queue = useUploadQueue();
+  const { modal, message } = App.useApp();
+  const [supplementBusy, setSupplementBusy] = useState(false);
+  const queued = album.files.some((file) => file.assigned?.pwOrderId && queue.active(file.assigned.pwOrderId));
+  const busy = assign.isPending || remove.isPending || supplementBusy || queued;
   // A file can disappear (deleted, liked) while it is selected.
   const picked = album.files.filter((f) => selected.includes(f.mediaId));
   const mediaIds = picked.map((f) => f.mediaId);
@@ -123,11 +136,53 @@ function AlbumCard({
       { onSuccess: () => setSelected([]) },
     );
 
+  const selectedOrder = orders.find((item) => item.subBarcode === order);
+  const assignedCode = picked[0]?.assigned?.pwOrderId;
+  const uploadCode = order ? selectedOrder?.pwOrderId : assignedCode;
+  const sameOrder = !!order || (!!assignedCode && picked.every((file) => file.assigned?.pwOrderId === assignedCode));
+  const photos = picked.filter((file) => file.mimeType.startsWith("image/")).length;
+  const videos = picked.filter((file) => file.mimeType.startsWith("video/")).length;
+  const hasSupplement = picked.some((file) => !!file.supplement);
+  const uploadProblem = picked.length === 0 ? "Chọn ảnh và video để upload"
+    : uploadCode && queue.active(uploadCode) ? "Đơn đang trong hàng đợi upload"
+    : hasSupplement ? "File bổ sung dùng mục Bổ sung ảnh"
+    : !sameOrder || !uploadCode ? "Chọn một đơn hoặc chọn file đã gán cùng đơn"
+    : photos < 1 || videos < 1 ? "Cần ít nhất 1 ảnh và 1 video"
+    : photos > 4 || videos > 1 ? "Tối đa 4 ảnh và 1 video mỗi lần upload"
+    : photos + videos !== picked.length ? "Chỉ upload ảnh và video"
+    : undefined;
+  const send = async () => {
+    if (busy || uploadProblem || !uploadCode) return;
+    const ids = [...mediaIds];
+    try {
+      if (order) await assign.mutateAsync({ subBarcode: order, mediaIds: ids });
+      queue.add(uploadCode, ids);
+      setSelected([]);
+    } catch (error) {
+      void message.error(toBackendError(error).message);
+    }
+  };
+  const confirmDelete = () => {
+    const ids = [...mediaIds];
+    if (busy || ids.length === 0 || hasSupplement) return;
+    modal.confirm({
+      title: `Xoá ${ids.length} file khỏi máy này?`,
+      content: "File và kết quả gán local sẽ bị xoá hẳn, không tải lại. Media trên Industry và tin nhắn Telegram vẫn giữ nguyên.",
+      okText: "Xoá file", cancelText: "Huỷ", okButtonProps: { danger: true },
+      onOk: async () => {
+        const result = await remove.mutateAsync(ids);
+        if (!result.failed) setSelected((current) => current.filter((id) => !ids.includes(id)));
+        if (result.failed) void message.warning(`Đã xoá ${result.deleted}, lỗi ${result.failed} file`);
+        else void message.success(`Đã xoá ${result.deleted} file`);
+      },
+    });
+  };
+
   // Unassigned files by their first suggestion, to accept in one go.
   const proposed = new Map<string, string[]>();
   for (const file of album.files) {
-    const first = file.suggestions[0];
-    if (first)
+    const first = file.suggestions.find((s) => !s.needsReview);
+    if (first && !file.assigned && !file.supplement)
       proposed.set(first.subBarcode, [
         ...(proposed.get(first.subBarcode) ?? []),
         file.mediaId,
@@ -142,14 +197,13 @@ function AlbumCard({
           <Typography.Text>
             {dayjs(album.messageDate).format("DD/MM HH:mm")} · {album.chatTitle}
           </Typography.Text>
+          <Tag>{album.files.length} file</Tag>
           <Status album={album} />
         </Flex>
       }
     >
       <Flex vertical gap={12}>
-        {album.caption && (
-          <Typography.Text type="secondary">{album.caption}</Typography.Text>
-        )}
+        {remove.error && <QueryError error={remove.error} title="Không xoá được file" />}
         {assign.error && (
           <QueryError error={assign.error} title="Không lưu được" />
         )}
@@ -161,6 +215,7 @@ function AlbumCard({
         {album.files.length > 0 && (
           <Flex gap={8} align="center" wrap>
             <Checkbox
+              disabled={busy}
               checked={picked.length === album.files.length}
               indeterminate={
                 picked.length > 0 && picked.length < album.files.length
@@ -175,6 +230,8 @@ function AlbumCard({
             </Checkbox>
             <Select
               aria-label="Đơn để gán"
+              disabled={busy}
+              allowClear
               placeholder="Chọn đơn theo mã"
               style={{ width: 260 }}
               showSearch={{ optionFilterProp: "code" }}
@@ -201,19 +258,28 @@ function AlbumCard({
               }))}
             />
             <Button
-              type="primary"
-              disabled={!order || picked.length === 0 || picked.some((file) => !!file.supplement)}
+              disabled={busy || !order || picked.length === 0 || hasSupplement}
               loading={assign.isPending}
               onClick={() => save(order, mediaIds)}
             >
               Gán đơn
             </Button>
             <Button
-              disabled={assign.isPending || picked.some((file) => !!file.supplement) || !picked.some((f) => f.assigned)}
+              disabled={busy || hasSupplement || !picked.some((f) => f.assigned)}
               onClick={() => save(undefined, mediaIds)}
             >
               Bỏ gán
             </Button>
+            <Tooltip title={uploadProblem ?? `Upload ${picked.length} file cho ${uploadCode}`}>
+              <span><Button type="primary" icon={<UploadOutlined />} disabled={busy || !!uploadProblem}
+                loading={assign.isPending} onClick={() => void send()}>
+                {order ? "Gán & upload" : "Upload"} ({picked.length})
+              </Button></span>
+            </Tooltip>
+            <Tooltip title={hasSupplement ? "File đang bổ sung cần hoàn tất đồng bộ trước khi xoá" : "Xoá các file đang chọn khỏi máy"}>
+              <span><Button danger icon={<DeleteOutlined />} disabled={busy || picked.length === 0 || hasSupplement}
+                loading={remove.isPending} onClick={confirmDelete}>Xoá ({picked.length})</Button></span>
+            </Tooltip>
           </Flex>
         )}
         {proposed.size > 0 && (
@@ -222,7 +288,7 @@ function AlbumCard({
               <Button
                 key={subBarcode}
                 size="small"
-                disabled={assign.isPending}
+                disabled={busy}
                 onClick={() => save(subBarcode, ids)}
               >
                 Gán {ids.length} file gợi ý cho {codeOf(subBarcode)}
@@ -230,7 +296,9 @@ function AlbumCard({
             ))}
           </Flex>
         )}
-        <SupplementUpload albumKey={album.key} mediaIds={mediaIds} disabled={assign.isPending} />
+        <Collapse size="small" items={[{ key: "supplement", label: "Bổ sung ảnh vào đơn đã upload",
+          children: <SupplementUpload albumKey={album.key} mediaIds={mediaIds}
+            disabled={assign.isPending || remove.isPending || queued} compact onBusyChange={setSupplementBusy} /> }]} />
         <Flex gap={12} wrap>
           {album.files.map((file, i) => (
             <FileTile
@@ -238,6 +306,7 @@ function AlbumCard({
               file={file}
               number={i + 1}
               checked={selected.includes(file.mediaId)}
+              disabled={busy}
               codeOf={codeOf}
               onCheck={(on) =>
                 setSelected((now) =>
@@ -258,12 +327,14 @@ function FileTile({
   file,
   number,
   checked,
+  disabled,
   codeOf,
   onCheck,
 }: {
   file: AlbumFile;
   number: number;
   checked: boolean;
+  disabled: boolean;
   codeOf: (subBarcode: string) => string;
   onCheck: (checked: boolean) => void;
 }) {
@@ -276,7 +347,8 @@ function FileTile({
         ? `${detailMatches} điểm khớp`
         : undefined;
   return (
-    <Flex vertical gap={4} style={{ width: SIZE }}>
+    <Flex vertical gap={8} style={{ width: SIZE + 16, padding: 8, borderRadius: 10,
+      border: `1px solid ${checked ? "#0f766e" : "#e9edf1"}`, background: checked ? "#f0f8f6" : "#fff" }}>
       {video ? (
         <VideoThumb
           mediaId={file.mediaId}
@@ -297,7 +369,7 @@ function FileTile({
       ) : (
         <div style={{ width: SIZE, height: SIZE, background: "#f5f5f5" }} />
       )}
-      <Checkbox checked={checked} onChange={(e) => onCheck(e.target.checked)}>
+      <Checkbox disabled={disabled} checked={checked} onChange={(e) => onCheck(e.target.checked)}>
         File {number}
         {video && " · video"}
       </Checkbox>
@@ -313,11 +385,10 @@ function FileTile({
       {file.suggestions.map((s) => (
         <Typography.Text
           key={s.subBarcode}
-          type="secondary"
-          ellipsis
+          type={s.needsReview ? "warning" : "secondary"}
           title={evidence(s) ?? ""}
         >
-          Gợi ý {codeOf(s.subBarcode)} · {evidence(s)}
+          {s.needsReview ? "Hình khớp, cần kiểm tra chữ" : "Gợi ý"} {codeOf(s.subBarcode)} · {evidence(s)}
         </Typography.Text>
       ))}
     </Flex>

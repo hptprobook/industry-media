@@ -233,3 +233,153 @@ mod tests {
         assert!(views(&busy).is_empty());
     }
 }
+
+/// Disconnected substantial objects in a product-only view on white. Unlike sheet gutters, this
+/// supports two identical items whose branches nearly touch. Each output contains only its own ink.
+pub(super) fn objects(image: &DynamicImage) -> Vec<DynamicImage> {
+    let rgb = on_white(&image.thumbnail(MAX_SIDE, MAX_SIDE));
+    let (w, h) = (rgb.width() as usize, rgb.height() as usize);
+    if w < 64 || h < 64 {
+        return Vec::new();
+    }
+    let ink: Vec<_> = rgb.pixels().map(|p| p.0.iter().any(|&c| c < 237)).collect();
+    // At the bounded analysis size two near-touching items can share one antialiased pixel.
+    // Find components on eroded ink, then restore each component's own one-pixel fringe.
+    let core: Vec<bool> = (0..ink.len())
+        .map(|at| {
+            let (x, y) = (at % w, at / w);
+            x > 0
+                && y > 0
+                && x + 1 < w
+                && y + 1 < h
+                && (y - 1..=y + 1).all(|yy| (x - 1..=x + 1).all(|xx| ink[yy * w + xx]))
+        })
+        .collect();
+    let mut visited = vec![false; ink.len()];
+    let mut objects = Vec::new();
+    for start in 0..ink.len() {
+        if !core[start] || visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        let mut stack = vec![start];
+        let mut pixels = Vec::new();
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        while let Some(at) = stack.pop() {
+            let (x, y) = (at % w, at / w);
+            pixels.push(at);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+            for yy in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                for xx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                    let next = yy * w + xx;
+                    if core[next] && !visited[next] {
+                        visited[next] = true;
+                        stack.push(next);
+                    }
+                }
+            }
+        }
+        if pixels.len() < w * h / 100 || x1 - x0 + 1 < w / 10 || y1 - y0 + 1 < h / 5 {
+            continue;
+        }
+        objects.push((x0, y0, x1, y1, pixels));
+        if objects.len() > MAX_PANELS {
+            return Vec::new();
+        }
+    }
+    if objects.len() < 2 {
+        return Vec::new();
+    }
+    let original = on_white(image);
+    let (sx, sy) = (
+        original.width() as f32 / w as f32,
+        original.height() as f32 / h as f32,
+    );
+    objects
+        .into_iter()
+        .map(|(x0, y0, x1, y1, pixels)| {
+            let mut own = vec![false; w * h];
+            for at in pixels {
+                let (x, y) = (at % w, at / w);
+                for yy in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                    for xx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                        if ink[yy * w + xx] {
+                            own[yy * w + xx] = true;
+                        }
+                    }
+                }
+            }
+            let (x0, y0, x1, y1) = (
+                x0.saturating_sub(1),
+                y0.saturating_sub(1),
+                (x1 + 1).min(w - 1),
+                (y1 + 1).min(h - 1),
+            );
+            let (left, top) = (
+                (x0 as f32 * sx).floor() as u32,
+                (y0 as f32 * sy).floor() as u32,
+            );
+            let (right, bottom) = (
+                (((x1 + 1) as f32 * sx).ceil() as u32).min(original.width()),
+                (((y1 + 1) as f32 * sy).ceil() as u32).min(original.height()),
+            );
+            let pad = 8;
+            let view =
+                image::RgbImage::from_fn(right - left + 2 * pad, bottom - top + 2 * pad, |x, y| {
+                    if x < pad || y < pad || x >= right - left + pad || y >= bottom - top + pad {
+                        return image::Rgb([255, 255, 255]);
+                    }
+                    let (xx, yy) = (left + x - pad, top + y - pad);
+                    let at = ((yy as f32 / sy) as usize).min(h - 1) * w
+                        + ((xx as f32 / sx) as usize).min(w - 1);
+                    if own[at] {
+                        *original.get_pixel(xx, yy)
+                    } else {
+                        image::Rgb([255, 255, 255])
+                    }
+                });
+            DynamicImage::ImageRgb8(view)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod object_tests {
+    use super::*;
+    use image::Rgb;
+    #[test]
+    fn splits_near_touching_objects_without_copying_the_neighbor() {
+        let mut image = image::RgbImage::from_pixel(400, 300, Rgb([255, 255, 255]));
+        for y in 30..270 {
+            for x in 40..170 {
+                image.put_pixel(x, y, Rgb([100, 30, 20]));
+            }
+            for x in 230..360 {
+                image.put_pixel(x, y, Rgb([20, 30, 100]));
+            }
+        }
+        // A thin antialiased bridge must not merge the two substantial objects.
+        for x in 170..230 {
+            image.put_pixel(x, 150, Rgb([180, 180, 180]));
+        }
+        let parts = objects(&DynamicImage::ImageRgb8(image));
+        assert_eq!(parts.len(), 2);
+        for part in parts {
+            let rgb = part.to_rgb8();
+            let red = rgb.pixels().any(|p| p.0 == [100, 30, 20]);
+            let blue = rgb.pixels().any(|p| p.0 == [20, 30, 100]);
+            assert_ne!(red, blue);
+        }
+        assert!(
+            objects(&DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                400,
+                300,
+                Rgb([255, 255, 255])
+            )))
+            .is_empty()
+        );
+    }
+}

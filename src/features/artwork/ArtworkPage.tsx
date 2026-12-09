@@ -143,7 +143,7 @@ function OrderCard({
   // The artwork has lettering but no photo shows it (often misread), so these are look-alikes.
   const textMissed = !byText && words.length > 0;
   const photos = item.photos;
-  const unanswered = photos.filter((p) => !p.confirmed);
+  const unanswered = photos.filter((p) => !p.confirmed && !p.needsReview);
   const answerAll = () =>
     onAnswerAll({
       subBarcode: order.subBarcode,
@@ -168,11 +168,11 @@ function OrderCard({
           ) : (
             <Typography.Text type="secondary">Không có mã đơn</Typography.Text>
           )}
-          {order.pinned && <Tag color="processing">Lấy theo mã</Tag>}
+          {order.pinned && <Tag color="processing">{photos.some((p) => p.confirmed) ? "Đã gán media" : "Lấy theo mã"}</Tag>}
         </Flex>
       }
       extra={
-        order.pinned && (
+        order.pinned && !photos.some((p) => p.confirmed) && (
           <Button size="small" onClick={() => onRemove(code)}>
             Bỏ khỏi danh sách
           </Button>
@@ -319,6 +319,7 @@ function PhotoTile({
         {dayjs(messageDate).format("DD/MM HH:mm")}
         {video && " · video"}
       </Typography.Text>
+      {photo.needsReview && <Tag color="warning">{photo.detailMatches ? "Hình khớp, cần kiểm tra chữ" : "Cần kiểm tra chữ"}</Tag>}
       {confirmed && <Tag color="success">Đã chọn</Tag>}
       {!!photo.detailMatches && (
         <Tag color="blue">{photo.detailMatches} điểm khớp</Tag>

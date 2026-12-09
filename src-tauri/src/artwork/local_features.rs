@@ -6,13 +6,17 @@ use imageproc::geometric_transformations::Projection;
 use rten::{Model, ValueView};
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: &str = "xfeat-lg-v8-hanging-face-512px-192pts-fixed6-conf01-consensus-hull1";
+pub const VERSION: &str = "xfeat-lg-v10-silver-subject-512px-192pts-fixed6-conf01-consensus-hull1";
 pub const SHORTLIST: usize = 20;
 const POINTS: usize = 192;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Features {
     pub image_size: [u32; 2],
+    /// Index of a complete product view containing this component. Components only prove a media
+    /// match when every sibling independently verifies against the same artwork view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component_of: Option<usize>,
     pub points: Vec<[f32; 2]>,
     pub descriptors: Vec<Vec<f32>>,
 }
@@ -60,16 +64,7 @@ impl Extractor {
         if image.width() == 0 || image.height() == 0 {
             return Err("XFEAT_EMPTY".into());
         }
-        let subject = match super::cutout::matching_subject(image) {
-            Ok(subject) => subject.map(|(picture, _)| picture),
-            Err(()) => {
-                return Ok(Features {
-                    image_size: [image.width(), image.height()],
-                    points: Vec::new(),
-                    descriptors: Vec::new(),
-                })
-            }
-        };
+        let subject = super::cutout::matching_subject(image).map(|(picture, _)| picture);
         let image = subject.as_ref().unwrap_or(image);
         let scale = (512.0 / image.width().max(image.height()) as f32).min(1.0);
         // The bundled TopK is 192. A minimum 128x128 grid gives at least 256 descriptors.
@@ -98,6 +93,7 @@ impl Extractor {
             }
             let mut features = Features {
                 image_size: [image.width(), image.height()],
+                component_of: None,
                 points: Vec::new(),
                 descriptors: Vec::new(),
             };
@@ -141,7 +137,7 @@ impl Evidence {
     /// The rule for a second look. Cropping both pictures makes coverage easy to reach, so far more
     /// points have to agree.
     pub fn confirmed_closer(self) -> bool {
-        self.verified() && self.inliers >= 30 && self.inliers as f32 >= 0.6 * self.matches as f32
+        self.verified() && self.inliers >= 24 && self.inliers as f32 >= 0.6 * self.matches as f32
     }
 }
 
@@ -233,10 +229,49 @@ fn compare_views_with(
             })
             .collect();
         frames.sort_by(|a, b| b.1.total_cmp(&a.1));
-        for (j, _) in frames.into_iter().take(3) {
+        for (j, _) in frames
+            .into_iter()
+            .filter(|(j, _)| b[*j].component_of.is_none())
+            .take(3)
+        {
             let evidence = compare(artwork, &b[j])?;
             if (evidence.verified(), evidence.inliers) > (best.verified(), best.inliers) {
                 best = evidence;
+            }
+        }
+        // Never admit a single fragment of a mixed group photo. All components from the same
+        // complete view must agree with this artwork; use the weakest component's evidence.
+        let parents: std::collections::HashSet<_> =
+            b.iter().filter_map(|f| f.component_of).collect();
+        for parent in parents {
+            if parent >= b.len() || b[parent].component_of.is_some() {
+                continue;
+            }
+            let parts: Vec<_> = b
+                .iter()
+                .filter(|f| f.component_of == Some(parent))
+                .collect();
+            if parts.len() < 2 {
+                continue;
+            }
+            let mut weakest: Option<Evidence> = None;
+            let mut all = true;
+            for part in parts {
+                let evidence = compare(artwork, part)?;
+                if !evidence.verified() {
+                    all = false;
+                    break;
+                }
+                if weakest.is_none_or(|e| evidence.inliers < e.inliers) {
+                    weakest = Some(evidence);
+                }
+            }
+            if all {
+                if let Some(e) = weakest {
+                    if (e.verified(), e.inliers) > (best.verified(), best.inliers) {
+                        best = e;
+                    }
+                }
             }
         }
     }
@@ -250,14 +285,21 @@ fn geometric(pairs: &[([f32; 2], [f32; 2])]) -> (Evidence, Region) {
 }
 
 fn geometric_regions(pairs: &[([f32; 2], [f32; 2])]) -> (Evidence, Region, Region) {
+    let (e, a, b, _) = geometric_alignment(pairs);
+    (e, a, b)
+}
+fn geometric_alignment(
+    pairs: &[([f32; 2], [f32; 2])],
+) -> (Evidence, Region, Region, Option<Projection>) {
     let mut result = Evidence {
         matches: pairs.len(),
         ..Evidence::default()
     };
+    let mut alignment = None;
     let mut region = Region::default();
     let mut artwork_region = Region::default();
     if pairs.len() < 4 {
-        return (result, artwork_region, region);
+        return (result, artwork_region, region, alignment);
     }
     let mut seed = 0x1abc1234_u64;
     for _ in 0..128 {
@@ -294,6 +336,7 @@ fn geometric_regions(pairs: &[([f32; 2], [f32; 2])]) -> (Evidence, Region, Regio
             }
         }
         if kept.len() > result.inliers {
+            alignment = Some(projection);
             result.inliers = kept.len();
             // A bounding rectangle counts empty space between distant clusters as evidence.
             // Measure the actual convex support in BOTH images instead.
@@ -317,7 +360,7 @@ fn geometric_regions(pairs: &[([f32; 2], [f32; 2])]) -> (Evidence, Region, Regio
             });
         }
     }
-    (result, artwork_region, region)
+    (result, artwork_region, region, alignment)
 }
 
 /// Area of the convex hull in normalized image coordinates. Collinear points have zero area.
@@ -364,7 +407,11 @@ pub fn zoom_target(artwork: &[Features], frames: &[Features]) -> Result<Option<T
     let mut best = None;
     let mut inliers = 0;
     for a in artwork {
-        for (frame, b) in frames.iter().enumerate() {
+        for (frame, b) in frames
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.component_of.is_none())
+        {
             let (evidence, artwork_region, frame_region) = locate(a, b)?;
             if evidence.promising() && evidence.inliers > inliers {
                 inliers = evidence.inliers;
@@ -397,15 +444,55 @@ pub fn zoom(frame: &DynamicImage, region: Region) -> Option<DynamicImage> {
 mod tests {
     use super::*;
     #[test]
+    fn all_components_must_match_the_same_reference_and_the_weakest_score_wins() {
+        let f = |id: f32, parent| Features {
+            image_size: [512, 512],
+            component_of: parent,
+            points: vec![[id, 0.0]],
+            descriptors: vec![vec![0.125; 64]],
+        };
+        let art = vec![f(9.0, None)];
+        let frames = vec![f(0.0, None), f(1.0, Some(0)), f(2.0, Some(0))];
+        let score = |_: &Features, b: &Features| {
+            Ok(if b.points[0][0] > 0.0 {
+                Evidence {
+                    matches: 30,
+                    inliers: if b.points[0][0] == 1.0 { 25 } else { 17 },
+                    coverage: 0.2,
+                }
+            } else {
+                Evidence::default()
+            })
+        };
+        assert_eq!(
+            compare_views_with(&art, &frames, score).unwrap().inliers,
+            17
+        );
+        let mixed = compare_views_with(&art, &frames, |a, b| {
+            if b.points[0][0] == 2.0 {
+                Ok(Evidence::default())
+            } else {
+                score(a, b)
+            }
+        })
+        .unwrap();
+        assert!(!mixed.verified());
+        let single = vec![f(0.0, None), f(1.0, Some(0))];
+        assert!(!compare_views_with(&art, &single, score).unwrap().verified());
+    }
+
+    #[test]
     fn summary_is_normalized_and_empty_images_have_no_direction() {
         let empty = Features {
             image_size: [512, 512],
+            component_of: None,
             points: Vec::new(),
             descriptors: Vec::new(),
         };
         assert!(empty.summary().iter().all(|v| *v == 0.0));
         let f = Features {
             image_size: [512, 512],
+            component_of: None,
             points: vec![[0.5, 0.5]],
             descriptors: vec![vec![0.125; 64]],
         };
@@ -416,12 +503,14 @@ mod tests {
     fn corrupt_or_ambiguous_descriptors_do_not_produce_evidence() {
         let invalid = Features {
             image_size: [512, 512],
+            component_of: None,
             points: vec![[0.5, 0.5]; 8],
             descriptors: vec![vec![1.0]; 8],
         };
         assert!(compare(&invalid, &invalid).is_err());
         let repeated = Features {
             image_size: [512, 512],
+            component_of: None,
             points: vec![[0.5, 0.5]; 20],
             descriptors: vec![vec![0.125; 64]; 20],
         };
@@ -469,6 +558,7 @@ mod tests {
     fn extra_panel_cannot_displace_the_originals_geometry_budget() {
         let feature = Features {
             image_size: [512, 512],
+            component_of: None,
             points: vec![[0.5, 0.5]],
             descriptors: vec![vec![0.125; 64]],
         };
@@ -580,4 +670,45 @@ fn evaluate_lighterglue_correspondences() {
         "evaluated {} pairs with the unchanged Rust geometry verifier",
         results.len()
     );
+}
+
+pub(super) fn rectify_for_ocr(
+    reference: &DynamicImage,
+    frame: &DynamicImage,
+    a: &Features,
+    b: &Features,
+) -> Result<Option<DynamicImage>, String> {
+    let independent = descriptor_matches(a, b);
+    let pairs: Vec<_> = super::lighterglue::match_indices(a, b)?
+        .into_iter()
+        .filter(|p| independent.contains(p))
+        .map(|(i, j)| (a.points[i], b.points[j]))
+        .collect();
+    let (e, _, _, projection) = geometric_alignment(&pairs);
+    #[cfg(test)]
+    eprintln!("RECT ALIGNMENT {e:?}");
+    // This projection locates text only. Admission still requires a separately verified complete
+    // pair plus exact repeated OCR for every component; it never adds a geometry score.
+    if e.inliers < 6 || (e.inliers as f32) < 0.65 * e.matches as f32 || e.coverage < 0.08 {
+        return Ok(None);
+    }
+    let Some(projection) = projection else {
+        return Ok(None);
+    };
+    let source = frame.to_rgb8();
+    let mut out = image::RgbImage::new(reference.width(), reference.height());
+    imageproc::geometric_transformations::warp_into_with(
+        &source,
+        |x, y| {
+            let point = projection * (x / reference.width() as f32, y / reference.height() as f32);
+            (
+                point.0 * frame.width() as f32,
+                point.1 * frame.height() as f32,
+            )
+        },
+        imageproc::geometric_transformations::Interpolation::Bilinear,
+        imageproc::geometric_transformations::Border::Constant(image::Rgb([255, 255, 255])),
+        &mut out,
+    );
+    Ok(Some(DynamicImage::ImageRgb8(out)))
 }

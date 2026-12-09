@@ -458,7 +458,7 @@ impl IndustryClient for HttpIndustryClient {
         token: &AccessToken,
         pw_order_id: &str,
     ) -> IndustryResult<serde_json::Value> {
-        validate_code(pw_order_id, "pwOrderId")?;
+        validate_order_code(pw_order_id, "pwOrderId")?;
         self.get_envelope(
             "GET /orders/detail-order",
             self.url(&["orders", "detail-order"]),

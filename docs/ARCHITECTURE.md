@@ -136,7 +136,7 @@ cũ; app xoá `evidence/recognition/` khi khởi động. Quyết định cũ: [
 
 - `local_features.rs`: XFeat ONNX qua RTen CPU, model nhúng trong binary. Không dùng Candle/DINOv2.
 - `sync.rs`: đọc hàng chờ Media, dùng lại thumbnail/OCR đã cache, trích XFeat trên ảnh và view tách nền.
-  OCR và XFeat dùng chung lần decode ảnh/6 frame video. Ghi summary/evidence tăng dần mỗi media.
+  OCR và XFeat dùng chung lần decode ảnh/2 frame video. Ghi summary/evidence tăng dần mỗi media.
 - `service.rs`: summary64 (mean-pool local descriptors, L2 normalize) chỉ lấy shortlist20, không làm
   confidence. `detail_cache.rs`: yêu cầu MNN descriptor + ratio ambiguity xác minh độc lập, sau đó chỉ dùng correspondence chung với LighterGlue (six layers, confidence >0.1) + RANSAC trên tối đa ba frame có summary gần nhất cho từng artwork view;
   bằng chứng phải có >=12 inliers, tỷ lệ >=35%, diện tích convex hull >=8% cả hai ảnh (không dùng bounding rectangle).
@@ -184,7 +184,7 @@ Migration 18 adds `telegram_chats.workflow` (default `media`) and packaging resu
 
 `packaging::Handler` schedules an idempotent `packaging.scan` job in Category Upload. It waits for selected packaging-group history/downloads, scans a snapshot, and rechecks outstanding work/new photos before sending. The packaging mutex serializes scan/manual operations; the shared upload mutex serializes remote sends with Media. The automatic switch and active Telegram account are rechecked before each send.
 
-`artwork::ocr::read_blocks` exposes normalized text boxes from macOS Vision or the installed PP-OCRv6 models (`ocr/paddle.rs`). `packaging::order_id` associates exact code candidates with the OrderID label (including clipped labels); missing or conflicting candidates are retained for review. If a small label/value is missed, up to eight candidate-row strips are enlarged and read again; all observations are mapped back to original coordinates and merged, so conflicts remain review cases. Only label I/l confusion or missing I is tolerated, never changes to order-code digits. It does not infer a code from neighbouring photos. `packaging::store` groups by account/chat/Telegram grouped_id, or a single message when no album exists.
+`artwork::ocr::read_blocks` exposes normalized text boxes from the installed PP-OCRv6 models on all platforms (`ocr/paddle.rs`). `packaging::order_id` associates exact code candidates with the OrderID label (including clipped labels); missing or conflicting candidates are retained for review. If a small label/value is missed, up to eight candidate-row strips are enlarged and read again; all observations are mapped back to original coordinates and merged, so conflicts remain review cases. Only label I/l confusion or missing I is tolerated, never changes to order-code digits. It does not infer a code from neighbouring photos. `packaging::store` groups by account/chat/Telegram grouped_id, or a single message when no album exists.
 
 `upload::packaging` uses existing Industry detail/sub-item/media/upload endpoints. Exact pwOrderId lookup is followed by the current Package/Shipping status whitelist (`qc`, `shipped`), permissions and local file validation. It never calls complete/Pending Approval, QC reset or media deletion. Remote SHA-256 file names reconcile retries, including an uncertain upload response. Successful sends are stored transactionally as receipts. Files stay local; the review UI allows explicit photo selection and a manual code. Global Industry connection failures appear in job/page status and leave the album available for retry.
 
@@ -232,9 +232,9 @@ Automatic finish also checks personalized identity for already confirmed files a
 
 `cutout/hanging.rs` segments a substantial suspended face below an asymmetric wall mounting plate/arm. Analysis is bounded to512px; thresholding separates flat artwork foreground or dark hardware on a light photo background, then opening removes thin chain links. A sustained narrow side plate distinguishes the mounting arm from a circular face or ordinary rectangular frame. Fine face strokes are recovered within the independently seeded face bounds.
 
-Artwork/photo additional views contain only the face when confidently detected. The extractor also masks hardware on original frames while preserving their pixel coordinate system for localization/zoom. A confident mounting-plate detection without a separable face yields empty features, never hardware evidence. Images without a detected bracket keep the existing pipeline. This is conservative geometric detection for visible detached bracket/face assemblies, not a general learned segmentation guarantee for all fixtures/backgrounds.
+Artwork/photo additional views contain only the face when confidently detected. The extractor also masks hardware on original frames while preserving their pixel coordinate system for localization/zoom. A mounting-plate detection without a separable face fills the detected hardware and its one-pixel morphology fringe with the median border background while retaining other image content. A small amount of remaining ink never causes an unmasked-original fallback, and small products are not erased wholesale. Images without a detected bracket keep the existing pipeline. This is conservative geometric detection for visible detached bracket/face assemblies, not a general learned segmentation guarantee for all fixtures/backgrounds.
 
-Feature version v8 hanging-face invalidates summary/descriptor/pair evidence. Migration22 clears derived OCR variants to rebuild them from the face-focused views. Original preview files are preserved, and the strict lettering/assignment-capacity checks still apply. Real cached dog/bakery versus loon photo/video regression rejects every checked view after exclusion (former32/13inliers become0); face self-matches remain verified.
+Feature version v9 hardware-mask invalidates summary/descriptor/pair evidence so older empty/unmasked descriptor caches are not reused. Migration22 clears derived OCR variants to rebuild them from the face-focused views. Original preview files are preserved, and the strict lettering/assignment-capacity checks still apply. Real cached dog/bakery versus loon photo/video regression rejects every checked view after exclusion (former32/13inliers become0); face self-matches remain verified.
 
 Verified lettering now ranks before geometry-only evidence across competing orders. Within the verified-lettering class, geometric inliers determine strength; an equal geometric score is not broken by text length. Automatic provenance stores geometric and verified-text scores separately, and explicit-choice capacity eviction uses the same priority.
 
@@ -248,3 +248,43 @@ Vertical single-letter OCR runs are rejoined before personalized verification, a
 `artwork/identity_recheck.rs` runs after detail indexing and before automatic assignment. Only failed single-design identities with >=40 inliers, >=65% agreement and >=15% coverage qualify. Bounded line crops replace all name lines together; no line/name can be dropped merely to manufacture a match. The original artwork OCR anchors the identity and needs corroboration by a fresh full/crop reading. Photos need two complete matching readings; video frames vote separately and require a strict majority, at least two frames. Names and dates remain exact; no fuzzy suffix removal or cross-media album inheritance is used. Multi-design sheets retain existing per-panel validation.
 
 Migration `20261209000023` stores pair-specific recovery decisions including negative results. Source fingerprints bind raw artwork text, panel variants and media OCR; model and reader versions bind cache compatibility. `Matching` uses recovered words only while the same source and strong geometry remain valid, sharing evidence between review ranking, automatic assignment and the upload identity gate. Original OCR, confirmations and remote media are unchanged. Recovery errors retain unverified pairs for review.
+
+
+### Shared OCR on macOS, Windows and Linux
+
+`SystemTextReader` and `read_blocks` now route through the same PP-OCRv6 medium ONNX/rten backend on every target. `tauri.conf.json` bundles the pinned detector, recognizer, dictionary, license and checksums for macOS as well. Release model paths resolve from the app resource directory, without relying on the source checkout. Apple Vision remains only for foreground segmentation in cutout.
+
+The `ocr-engine` marker now applies to macOS too. An engine change transaction clears artwork_texts, artwork_text_variants, media_texts and artwork_identity_rechecks, including negative recheck decisions, while retaining confirmations, upload receipts, Telegram media and geometric evidence. Existing Windows/Linux markers stay compatible, so their cache is not unnecessarily cleared. Local tests verify reset-once behavior and preservation of a manual choice.
+
+
+Video sampling now uses two frames at25% and75% of duration; the single preview uses the first of these. OCR and geometry share those two decoded frames. Exact OCR recovery requires both frames to agree when both decode successfully (a lone decoded video frame cannot satisfy its minimum of two). Migration24 invalidates only video-derived text, summaries, pair scores and identity rechecks; per-video feature cache keys include the sampling count so old six-frame descriptors cannot leak into the new pass. Photo/artwork caches and ownership/receipts are preserved.
+
+
+### Remaining neon and repeated-object misses (December 9)
+
+Single-design identity uses meaningful raw artwork OCR as its reference, so a damaged crop cannot replace OPEN with PEN or Cooper with Coopers. Exact whole-token concatenation tolerates OCR spacing and apostrophes only when the complete ordered letters/digits agree. Multi-design sheets retain independent panel identities.
+
+Media descriptors keep parent links for additional separated product components. The bounded white-background component splitter removes one-pixel bridges for component detection, then restores each component's own fringe. At most four substantial components are considered. A group contributes evidence only if every component verifies against the same artwork view; the weakest component score is retained. Original/product views remain available. Video still decodes only two frames; these crops do not introduce additional timestamps.
+
+Closer-look reconstructs the same raw/product/component view ordering before applying a feature index or crop coordinates. Component fragments cannot independently enter closer-look and bypass the complete-group check. Feature version v9 invalidates earlier geometry evidence.
+
+
+### Reflective metal and Album lettering review
+
+Vision foreground cutouts preserve pale foreground material. When most selected pixels are pale neutral material, the additional product view inverts luminance inside the subject mask; outside remains white. This aligns silver emblems with dark design drawings without discarding their reflective faces. Original frames remain comparison inputs. Feature version v10-silver-subject invalidates geometry caches; OCR and manual choices are preserved.
+
+Album suggestions include a separate `needsReview` group when geometry verifies but exact lettering does not. These candidates appear with “Hình khớp, cần kiểm tra chữ”, sort after fully verified candidates and are excluded from the bulk suggested-assignment buttons. They never enter Matching::ranked or automatic ownership/upload. A manual selection is still required; incomplete/conflicting names do not become automatically verified.
+
+
+### Exact rectified proof for missed single-word lettering
+
+A separate `rectified-single-design-v1` proof fills a detector omission on a single-design sheet. It cannot replace meaningful text detected on the original full artwork. The cleaned design must have one confident complete single-word identity and agree with a whole-design reading. The media pair must already satisfy normal geometry. Per-product projection only locates OCR; it cannot create or increase geometric evidence. Small crops normalize resolution before alignment. Bounded ink-valley splits propose near-touching objects, and every proposed product in every decoded frame must independently align and return the entire exact word in two distinct OCR bands. There are no spelling aliases or fuzzy name changes. Both video frames remain mandatory.
+
+These decisions use the existing pair cache with a separate reader version and the original text/model fingerprint. Existing strong line-crop rereads keep their original geometry requirement. A valid rectified proof is shared by normal ranked suggestions and the automatic upload identity gate; failures retain Album lettering review.
+
+
+### Media review and retained selections
+
+Media uses a display-only merge of normal ranked matches and geometry-verified lettering-review candidates, with `needsReview` on each file. Review files remain manually selectable but are excluded from Khớp hết and automatic assignment/upload; those paths continue to use strict ranked/identity verification. Already chosen orders sort first. Completed assigned files remain visible even before OCR/features finish. If queue refresh removed an assigned order, the retained assignment appears as a pinned, non-automatic display entry with its stored order code; remote status/artwork metadata are not inferred.
+
+Failed photo geometry has a bounded binary128 product-view comparison. Component groups still require every sibling to verify against the same reference and retain the weakest score. Photo pair-policy keys invalidate old misses without invalidating compatible descriptors, video evidence or valid previous matches. Binary descriptors are cached per media and cleaned with it. A geometry-only result does not verify lettering.

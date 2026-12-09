@@ -1,4 +1,4 @@
-//! Offline OCR for Windows/Linux: PP-OCRv6 medium, read from the files installed with the app.
+//! Offline PP-OCRv6 medium on all platforms, using models installed with the app.
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -20,7 +20,6 @@ static ENGINE: OnceLock<Result<Engine, OcrError>> = OnceLock::new();
 // Wait asynchronously before entering the blocking pool, even if several callers request OCR.
 static READER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-#[cfg(not(target_os = "macos"))]
 pub(super) fn set_model_dir(dir: PathBuf) {
     let _ = MODEL_DIR.set(dir);
 }
@@ -129,6 +128,7 @@ pub(super) async fn blocks(image: DynamicImage) -> Result<Vec<TextBlock>, OcrErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::artwork::ocr::TextReader;
 
     #[tokio::test]
     async fn bundled_models_read_english_and_an_order_code_offline() {
@@ -189,7 +189,6 @@ mod tests {
         assert!(failures.is_empty(), "Failed photos: {failures:?}");
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn system_reader_enables_portable_ocr() {
         use crate::artwork::ocr::{SystemTextReader, TextReader};
@@ -205,14 +204,63 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires PADDLE_MISS_ROOT; reads saved local misses without any upload"]
+    async fn shared_engine_reports_saved_misses() {
+        let root = PathBuf::from(std::env::var("PADDLE_MISS_ROOT").unwrap());
+        let samples: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("samples.json")).unwrap()).unwrap();
+        let mut report = Vec::new();
+        for m in samples["media"].as_array().unwrap().iter().filter(|m| {
+            m["mime_type"] == "image/jpeg"
+                && (4087..=4114).contains(&m["message_id"].as_i64().unwrap_or(0))
+        }) {
+            let path = std::path::Path::new("/Users/user/Workspaces/DragonCorp")
+                .join(m["saved"].as_str().unwrap());
+            let image = crate::artwork::frames::decode(&std::fs::read(path).unwrap()).unwrap();
+            let text = super::super::SystemTextReader
+                .read(vec![image])
+                .await
+                .unwrap();
+            println!("PHOTO {} PADDLE {:?}", m["message_id"], text);
+            report.push(
+                serde_json::json!({"message_id":m["message_id"],"vision":m["text"],"paddle":text}),
+            );
+        }
+        for a in samples["artwork"].as_array().unwrap() {
+            let file = root
+                .join("artwork")
+                .join(format!("{}-full.jpg", a["sha256"].as_str().unwrap()));
+            let image = crate::artwork::frames::decode(&std::fs::read(file).unwrap()).unwrap();
+            let text = super::super::SystemTextReader
+                .read_artwork(vec![image])
+                .await
+                .unwrap();
+            println!("ART {} PADDLE {:?}", a["sub_barcode"], text);
+            report.push(
+                serde_json::json!({"order":a["sub_barcode"],"vision":a["text"],"paddle":text}),
+            );
+        }
+        std::fs::write(
+            root.join("paddle-sample-report.json"),
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn text_of_an_older_engine_is_forgotten_only_once() {
         let dir = tempfile::tempdir().unwrap();
-        let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let db = crate::database::open(&dir.path().join("ocr.sqlite"))
+            .await
+            .unwrap();
         for sql in [
-            "CREATE TABLE artwork_texts (sha256 TEXT, text TEXT)",
-            "CREATE TABLE artwork_text_variants (sha256 TEXT, variants TEXT)",
-            "CREATE TABLE media_texts (media_id TEXT, text TEXT)",
+            "INSERT INTO telegram_chats(account_id,chat_id,kind,title) VALUES(1,2,'group','test')",
+            "INSERT INTO telegram_media(id,account_id,chat_id,message_id,message_date,media_type,mime_type) VALUES('m',1,2,1,'2026-12-09','photo','image/jpeg')",
             "INSERT INTO artwork_texts VALUES ('a', 'old')",
+            "INSERT INTO artwork_text_variants VALUES ('a', '[\"old\"]')",
+            "INSERT INTO media_texts(media_id,text) VALUES ('m','old')",
+            "INSERT INTO artwork_identity_rechecks VALUES ('a','m','old','old','old','[]')",
+            "INSERT INTO artwork_confirmations(media_id,sub_barcode,model_version) VALUES('m','chosen-order','old')",
         ] {
             sqlx::query(sql).execute(&db).await.unwrap();
         }
@@ -222,16 +270,29 @@ mod tests {
                 .await
                 .unwrap()
         };
-        let marker = dir.path().join("ocr-engine");
-        super::super::forget_text(&db, &marker, "new")
+        super::super::forget_text_of_older_engine(&db, dir.path())
             .await
             .unwrap();
         assert_eq!(count().await, 0);
+        for sql in [
+            "SELECT COUNT(*) FROM artwork_text_variants",
+            "SELECT COUNT(*) FROM media_texts",
+            "SELECT COUNT(*) FROM artwork_identity_rechecks",
+        ] {
+            let n: i64 = sqlx::query_scalar(sql).fetch_one(&db).await.unwrap();
+            assert_eq!(n, 0);
+        }
+        let selected: String =
+            sqlx::query_scalar("SELECT sub_barcode FROM artwork_confirmations WHERE media_id='m'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(selected, "chosen-order");
         sqlx::query("INSERT INTO artwork_texts VALUES ('a', 'fresh')")
             .execute(&db)
             .await
             .unwrap();
-        super::super::forget_text(&db, &marker, "new")
+        super::super::forget_text_of_older_engine(&db, dir.path())
             .await
             .unwrap();
         assert_eq!(count().await, 1);
