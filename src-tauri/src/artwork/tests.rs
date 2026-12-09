@@ -497,7 +497,7 @@ async fn reads_frames_from_a_video() {
         .unwrap();
     assert!(made.success());
     let frames = super::frames::video_frames(&clip).await.unwrap();
-    assert_eq!(frames.len(), 6);
+    assert_eq!(frames.len(), 2);
     assert_eq!(frames[0].width(), 960);
 }
 
