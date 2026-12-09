@@ -475,7 +475,7 @@ export function useSupplementCheck() {
 export function useSupplementUpload(onSuccess?: (result: SupplementOutcome) => void) {
   const qc = useQueryClient();
   return useMutation({ mutationFn: (input: SupplementInput) => backend.supplementUpload(input), retry: false,
-    onSuccess,
+    ...(onSuccess ? { onSuccess } : {}),
     onSettled: () => refreshAfterUpload(qc),
   });
 }
