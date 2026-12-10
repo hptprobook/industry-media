@@ -84,8 +84,13 @@ impl Drop for Sending {
 pub struct Status {
     pub running: bool,
     pub phase: String,
+    /// Photos in this pass.
+    pub total: usize,
     pub scanned: usize,
+    /// Read photos that have a code and are to be uploaded automatically.
+    pub ready: usize,
     pub uploaded: usize,
+    pub failed: usize,
     pub held: usize,
     pub message: Option<String>,
 }
@@ -207,6 +212,154 @@ async fn scan_one(
         })
 }
 
+/// Photos of one Telegram album together, albums in the order their first photo appears.
+fn by_album(photos: Vec<store::Photo>) -> Vec<Vec<store::Photo>> {
+    let mut albums: Vec<Vec<store::Photo>> = Vec::new();
+    let mut indexes = std::collections::HashMap::new();
+    for photo in photos {
+        let index = *indexes.entry(photo.album.clone()).or_insert_with(|| {
+            albums.push(Vec::new());
+            albums.len() - 1
+        });
+        albums[index].push(photo);
+    }
+    albums
+}
+
+/// Reading is the first half of an automatic pass and uploading the second.
+fn report(progress: &Progress, automatic: bool) {
+    let s = status();
+    let total = s.total.max(1);
+    let done = if automatic {
+        let settled = s.uploaded + s.failed + s.scanned.saturating_sub(s.ready);
+        (s.scanned + settled) * 50 / total
+    } else {
+        s.scanned * 100 / total
+    };
+    progress.set(done.min(100) as u8);
+}
+
+async fn same_account(state: &AppState, account: i64) -> bool {
+    state
+        .telegram
+        .active()
+        .await
+        .is_some_and(|(id, _)| id == account)
+}
+
+/// Reads album by album and hands each one over as soon as its last photo is read.
+async fn scan_albums(
+    state: &AppState,
+    progress: &Progress,
+    automatic: bool,
+    albums: Vec<Vec<store::Photo>>,
+    uploads: tokio::sync::mpsc::UnboundedSender<Vec<store::Photo>>,
+) -> AppResult<()> {
+    for album in albums {
+        let mut ready = Vec::new();
+        for photo in album {
+            if automatic && !enabled(state).await {
+                return Ok(());
+            }
+            if photo.scan_version.as_deref() != Some(order_id::VERSION) {
+                match scan_one(state, &photo).await {
+                    Ok(result) => store::scan_result(&state.db, &photo.media_id, result).await?,
+                    Err(error) => {
+                        store::scan_result(&state.db, &photo.media_id, Err(&error.to_string()))
+                            .await?
+                    }
+                }
+            }
+            if automatic {
+                if store::code_to_send(&state.db, &photo.media_id)
+                    .await?
+                    .is_none()
+                {
+                    update(|s| s.held += 1);
+                } else if photo.last_attempt_ms <= jobs::now_ms() - 60_000 {
+                    update(|s| s.ready += 1);
+                    ready.push(photo);
+                }
+            }
+            update(|s| s.scanned += 1);
+            report(progress, automatic);
+        }
+        if !ready.is_empty() {
+            // The uploader only goes away when it stopped; reading the rest is still useful.
+            let _ = uploads.send(ready);
+        }
+    }
+    if automatic {
+        update(|s| s.phase = "uploading".into());
+    }
+    Ok(())
+}
+
+async fn upload_albums(
+    state: &AppState,
+    progress: &Progress,
+    account: i64,
+    mut albums: tokio::sync::mpsc::UnboundedReceiver<Vec<store::Photo>>,
+) -> AppResult<()> {
+    let mut connected = None;
+    while let Some(album) = albums.recv().await {
+        for photo in album {
+            if !enabled(state).await || !same_account(state, account).await {
+                return Ok(());
+            }
+            if connected.is_none() {
+                connected = Some(connection(state).await?);
+            }
+            let Some((base, client, token)) = connected.as_ref() else {
+                return Ok(());
+            };
+            let _upload = crate::commands::upload::UPLOADING.lock().await;
+            if !enabled(state).await || !same_account(state, account).await {
+                return Ok(());
+            }
+            let _sending = {
+                let _claim = CLAIM.lock().await;
+                Sending::start(&photo.media_id)
+            };
+            // What the user did since the scan wins: skipped, uploaded or given another code.
+            let Some(code) = store::code_to_send(&state.db, &photo.media_id).await? else {
+                update(|s| s.ready = s.ready.saturating_sub(1));
+                continue;
+            };
+            let result = crate::upload::packaging::send(
+                &state.db,
+                &state.paths.media_original_dir,
+                client,
+                token,
+                base,
+                account,
+                &photo.media_id,
+                &code,
+            )
+            .await;
+            match result {
+                Ok(_) => {
+                    update(|s| s.uploaded += 1);
+                    cleanup(state).await;
+                }
+                Err(error) => {
+                    if let AppError::Industry(ref e) = error {
+                        session::on_api_error(state.secrets.as_ref(), e);
+                    }
+                    store::hold(&state.db, &photo.media_id, &error.to_string()).await?;
+                    update(|s| {
+                        s.failed += 1;
+                        s.held += 1;
+                        s.message = Some(error.to_string());
+                    });
+                }
+            }
+            report(progress, true);
+        }
+    }
+    Ok(())
+}
+
 async fn pass(state: &AppState, progress: &Progress) -> AppResult<Outcome> {
     let _one = LOCK.lock().await;
     update(|s| {
@@ -237,104 +390,31 @@ async fn pass(state: &AppState, progress: &Progress) -> AppResult<Outcome> {
     let photos = store::pending(&state.db, account).await?;
     let snapshot: std::collections::BTreeSet<_> =
         photos.iter().map(|p| p.media_id.clone()).collect();
-    let total = photos.len().max(1);
-    for (i, photo) in photos.iter().enumerate() {
-        if automatic && !enabled(state).await {
-            return Ok(Outcome::Done);
-        }
-        progress.set((i * 60 / total) as u8);
-        if photo.scan_version.as_deref() != Some(order_id::VERSION) {
-            match scan_one(state, photo).await {
-                Ok(result) => store::scan_result(&state.db, &photo.media_id, result).await?,
-                Err(error) => {
-                    store::scan_result(&state.db, &photo.media_id, Err(&error.to_string())).await?
-                }
-            }
-        }
-        update(|s| s.scanned += 1);
+    update(|s| s.total = photos.len());
+    // Reading and uploading run side by side: an album is sent while the next one is read.
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let (read, sent) = tokio::join!(
+        scan_albums(state, progress, automatic, by_album(photos), sender),
+        upload_albums(state, progress, account, receiver),
+    );
+    read?;
+    sent?;
+    if automatic && !enabled(state).await {
+        return Ok(Outcome::Done);
     }
     let pending = store::pending(&state.db, account).await?;
     if store::busy(&state.db, account).await?
         || pending.iter().any(|p| !snapshot.contains(&p.media_id))
     {
+        update(|s| s.phase = "waiting".into());
         return Ok(Outcome::Defer {
             reason: "PACKAGING_NEW_PHOTOS".into(),
             delay: Duration::from_secs(5),
         });
     }
-    if automatic && enabled(state).await {
-        // Every photo was scanned before this first remote mutation.
-        update(|s| s.phase = "uploading".into());
-        let (base, client, token) = connection(state).await?;
-        for (i, photo) in pending.iter().enumerate() {
-            if !enabled(state).await
-                || !state
-                    .telegram
-                    .active()
-                    .await
-                    .is_some_and(|(id, _)| id == account)
-            {
-                break;
-            }
-            if photo.code().is_none() {
-                update(|s| s.held += 1);
-                continue;
-            }
-            if photo.last_attempt_ms > jobs::now_ms() - 60_000 {
-                continue;
-            }
-            let _upload = crate::commands::upload::UPLOADING.lock().await;
-            if !enabled(state).await
-                || !state
-                    .telegram
-                    .active()
-                    .await
-                    .is_some_and(|(id, _)| id == account)
-            {
-                break;
-            }
-            let _sending = {
-                let _claim = CLAIM.lock().await;
-                Sending::start(&photo.media_id)
-            };
-            // What the user did since the scan wins: skipped, uploaded or given another code.
-            let Some(code) = store::code_to_send(&state.db, &photo.media_id).await? else {
-                continue;
-            };
-            let result = crate::upload::packaging::send(
-                &state.db,
-                &state.paths.media_original_dir,
-                &client,
-                &token,
-                &base,
-                account,
-                &photo.media_id,
-                &code,
-            )
-            .await;
-            match result {
-                Ok(_) => {
-                    update(|s| s.uploaded += 1);
-                    cleanup(state).await;
-                }
-                Err(error) => {
-                    if let AppError::Industry(ref e) = error {
-                        session::on_api_error(state.secrets.as_ref(), e);
-                    }
-                    store::hold(&state.db, &photo.media_id, &error.to_string()).await?;
-                    update(|s| {
-                        s.held += 1;
-                        s.message = Some(error.to_string());
-                    });
-                }
-            }
-            progress.set((60 + i * 40 / total) as u8);
-        }
-    }
-    let remaining = store::pending(&state.db, account).await?.len();
     update(|s| {
         s.phase = "done".into();
-        s.held = remaining;
+        s.held = pending.len();
     });
     progress.set(100);
     Ok(Outcome::Done)

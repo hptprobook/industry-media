@@ -15,7 +15,7 @@ describe("PackagingPage", () => {
     mocks.updateConfig.mockResolvedValue({ packagingAutoUploadEnabled: true, dryRun: false });
     mocks.telegramMonitorStatus.mockResolvedValue({ chats: [{ chatId: "2", workflow: "packaging" }] });
     mocks.libraryThumbnail.mockResolvedValue(null);
-    mocks.packagingList.mockResolvedValue({ status: { running: false, phase: "done", scanned: 1, uploaded: 0, held: 1, message: null },
+    mocks.packagingList.mockResolvedValue({ status: { running: false, phase: "done", total: 1, scanned: 1, ready: 0, uploaded: 0, failed: 0, held: 1, message: null },
       albums: { total: 1, items: [{ key: "1:2:g77", chatTitle: "Packing", messageDate: "2026-12-09", monitored: true,
         photos: [{ mediaId: "one", mimeType: "image/jpeg", downloadStatus: "completed", state: "review", ignored: false, detectedCode: null, manualCode: null, reason: "Không thấy nhãn OrderID rõ ràng" }] }] } });
   });

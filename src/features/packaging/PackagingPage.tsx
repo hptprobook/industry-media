@@ -1,13 +1,13 @@
 import { MediaGallery } from "../../components/MediaGallery";
 import { useState } from "react";
-import { Button, Card, Checkbox, Empty, Flex, Input, Pagination, Segmented, Switch, Tag, Tooltip, Typography } from "antd";
+import { Button, Card, Checkbox, Empty, Flex, Input, Pagination, Progress, Segmented, Switch, Tag, Tooltip, Typography } from "antd";
 import { EyeInvisibleOutlined, ReloadOutlined, SettingOutlined, UndoOutlined, UploadOutlined } from "@ant-design/icons";
 import { useConfig, useUpdateConfig, usePackagingAlbums, usePackagingScan, usePackagingUpload, usePackagingSetIgnored, useLibraryThumbnail, useTelegramMonitorStatus } from "../../hooks/queries";
 import { MediaPreview } from "../../components/MediaPreview";
 import { Notify } from "../../components/Notify";
 import { QueryError } from "../../components/QueryError";
 import { useNavigate } from "../../app/navigation";
-import type { PackagingAlbum, PackagingPhoto, PackagingQueued } from "../../types/api";
+import type { PackagingAlbum, PackagingOverview, PackagingPhoto, PackagingQueued } from "../../types/api";
 
 const phases: Record<string, string> = { scanning: "Đang đọc mã đơn", uploading: "Đang upload", waiting: "Chờ tải ảnh", stopped: "Đã dừng", done: "Xong lượt", error: "Có lỗi" };
 
@@ -47,6 +47,7 @@ export function PackagingPage() {
         {!!status?.held && <Tag color="warning">Giữ lại {status.held}</Tag>}
       </Flex>
     </Flex>
+    {status && status.total > 0 && <PassProgress status={status} automatic={automatic} />}
     {status?.message && <Typography.Text type="warning">{status.message}</Typography.Text>}
     {list.error && <QueryError error={list.error} title="Không đọc được album đóng gói" />}
     {config.error && <QueryError error={config.error} title="Không đọc được cấu hình" />}
@@ -56,6 +57,27 @@ export function PackagingPage() {
     {list.data?.albums.items.map((album) => <AlbumCard key={album.key} album={album} queue={queue} onChanged={() => setPage(1)} />)}
     {list.data?.albums.items.length === 0 && <Empty description={monitor.data && groups === 0 ? "Chưa chọn group đóng gói" : "Không có ảnh"} />}
     {(list.data?.albums.total ?? 0) > 10 && <Pagination current={page} pageSize={10} total={list.data?.albums.total ?? 0} showSizeChanger={false} onChange={setPage} />}
+  </Flex>;
+}
+
+/** Reading and uploading of the current (or last) pass, which run side by side. */
+function PassProgress({ status, automatic }: { status: PackagingOverview["status"]; automatic: boolean }) {
+  return <Card size="small" role="region" aria-label="Tiến độ">
+    <Flex vertical gap={4}>
+      <ProgressRow label="Quét mã" done={status.scanned} total={status.total} running={status.running} />
+      {(automatic || status.ready > 0) && <ProgressRow label="Upload" done={status.uploaded} failed={status.failed} total={status.ready} running={status.running} />}
+    </Flex>
+  </Card>;
+}
+
+function ProgressRow({ label, done, failed = 0, total, running }: { label: string; done: number; failed?: number; total: number; running: boolean }) {
+  const finished = done + failed;
+  const percent = total ? Math.floor((finished * 100) / total) : 0;
+  return <Flex align="center" gap={12}>
+    <Typography.Text strong style={{ width: 72 }}>{label}</Typography.Text>
+    <Progress aria-label={label} style={{ flex: 1, margin: 0 }} percent={percent}
+      status={failed ? "exception" : percent === 100 ? "success" : running ? "active" : "normal"} />
+    <Typography.Text style={{ minWidth: 130, textAlign: "right" }}>{finished}/{total} ảnh{failed ? ` · lỗi ${failed}` : ""}</Typography.Text>
   </Flex>;
 }
 

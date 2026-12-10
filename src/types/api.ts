@@ -625,7 +625,7 @@ export interface PackagingAlbum {
   photos: PackagingPhoto[];
 }
 export interface PackagingOverview {
-  status: { running: boolean; phase: string; scanned: number; uploaded: number; held: number; message: string | null };
+  status: { running: boolean; phase: string; total: number; scanned: number; ready: number; uploaded: number; failed: number; held: number; message: string | null };
   albums: { items: PackagingAlbum[]; total: number };
   /** Photos uploaded by hand that are still waiting or being sent. */
   queue: PackagingQueued[];

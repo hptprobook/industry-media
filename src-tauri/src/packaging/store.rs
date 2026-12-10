@@ -20,6 +20,10 @@ pub struct Photo {
     pub scan_version: Option<String>,
     #[serde(skip)]
     pub last_attempt_ms: i64,
+    /// Telegram album the photo belongs to; only filled by `pending`.
+    #[serde(skip)]
+    #[sqlx(default)]
+    pub album: String,
 }
 impl Photo {
     pub fn code(&self) -> Option<&str> {
@@ -123,7 +127,8 @@ pub async fn pending(db: &SqlitePool, account: i64) -> AppResult<Vec<Photo>> {
           AND m.mime_type LIKE 'image/%' AND m.download_status='completed' AND m.local_file_path IS NOT NULL")
         .bind(account).execute(db).await?;
     Ok(sqlx::query_as("SELECT m.id AS media_id,m.mime_type,m.download_status,m.local_file_path,
-        p.state,p.ignored,p.detected_code,p.manual_code,p.reason,p.scan_version,p.last_attempt_ms
+        p.state,p.ignored,p.detected_code,p.manual_code,p.reason,p.scan_version,p.last_attempt_ms,
+        m.chat_id || ':' || COALESCE('g' || m.grouped_id,'m' || m.message_id) AS album
         FROM telegram_media m JOIN telegram_chats c ON c.account_id=m.account_id AND c.chat_id=m.chat_id
         JOIN packaging_results p ON p.media_id=m.id WHERE m.account_id=? AND c.workflow='packaging'
         AND c.monitored=1 AND m.mime_type LIKE 'image/%' AND m.download_status='completed'

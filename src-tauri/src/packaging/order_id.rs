@@ -1,8 +1,8 @@
-//! Read the full first value row below GENERAL INFORMATION without rewriting the order code.
+//! Read the full value of the OrderID row without rewriting the order code.
 use crate::artwork::ocr::TextBlock;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "packaging-full-row-v5";
+pub const VERSION: &str = "orderid-full-row-v6";
 
 pub fn valid_code(value: &str) -> bool {
     crate::industry::client::validate_order_code(value, "Mã đơn").is_ok()
@@ -42,38 +42,6 @@ fn usable(b: &&TextBlock) -> bool {
     geometry(b) && b.confidence.is_none_or(|c| c >= 0.7)
 }
 
-fn general_information(blocks: &[TextBlock]) -> Vec<TextBlock> {
-    let mut anchors: Vec<_> = blocks
-        .iter()
-        .filter(usable)
-        .filter(|b| normalized(&b.text) == "generalinformation")
-        .cloned()
-        .collect();
-    for a in blocks
-        .iter()
-        .filter(usable)
-        .filter(|b| normalized(&b.text) == "general")
-    {
-        for b in blocks
-            .iter()
-            .filter(usable)
-            .filter(|b| normalized(&b.text) == "information")
-        {
-            if b.x >= a.x + a.width * 0.5
-                && b.x - (a.x + a.width) < 0.05
-                && (b.y - a.y).abs() <= a.height.max(b.height)
-            {
-                let mut joined = a.clone();
-                joined.text = "GENERAL INFORMATION".into();
-                joined.width = b.x + b.width - a.x;
-                joined.height = a.height.max(b.height);
-                anchors.push(joined);
-            }
-        }
-    }
-    anchors
-}
-
 const UNCLEAR: &str = "Không đọc rõ toàn bộ dòng mã đơn; cần kiểm tra thủ công";
 
 fn row_text(mut row: Vec<&TextBlock>) -> Result<String, &'static str> {
@@ -108,6 +76,12 @@ fn row_text(mut row: Vec<&TextBlock>) -> Result<String, &'static str> {
     }
 }
 
+// Only used to pick the value among neighbouring rows of a tilted photo; any format is accepted.
+fn long_number(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_digit())
+        .any(|run| run.len() >= 6)
+}
+
 fn unique(found: BTreeSet<String>) -> Result<String, &'static str> {
     match found.len() {
         0 => Err(UNCLEAR),
@@ -117,36 +91,8 @@ fn unique(found: BTreeSet<String>) -> Result<String, &'static str> {
 }
 
 pub fn extract(blocks: &[TextBlock]) -> Result<String, &'static str> {
-    let headers = general_information(blocks);
     let mut found = BTreeSet::new();
-    for anchor in &headers {
-        let rows: Vec<_> = blocks
-            .iter()
-            .filter(geometry)
-            .filter(|b| {
-                let delta = b.y + b.height / 2.0 - (anchor.y + anchor.height / 2.0);
-                delta >= anchor.height.max(b.height) * 0.8
-                    && delta <= (anchor.height * 4.0).max(0.035)
-                    && b.x >= anchor.x - (anchor.height * 2.0).max(0.015)
-                    && b.x <= anchor.x + anchor.width.max(0.25)
-            })
-            .collect();
-        let first = rows
-            .iter()
-            .min_by(|a, b| a.y.total_cmp(&b.y))
-            .ok_or(UNCLEAR)?;
-        let row = rows
-            .iter()
-            .copied()
-            .filter(|b| (b.y - first.y).abs() <= first.height.max(b.height) * 0.6)
-            .collect();
-        found.insert(row_text(row)?);
-    }
-    if !headers.is_empty() {
-        return unique(found);
-    }
 
-    // Compatibility with old labels: retain the full inline value or value row.
     let mut labels: Vec<_> = blocks
         .iter()
         .filter(usable)
@@ -174,23 +120,51 @@ pub fn extract(blocks: &[TextBlock]) -> Result<String, &'static str> {
             }
         }
     }
+    if labels.is_empty() {
+        return Err("Không thấy nhãn OrderID rõ ràng");
+    }
     for anchor in labels {
         let value = inline_value(&anchor.text).unwrap_or("");
         if !value.is_empty() {
             found.insert(value.to_owned());
             continue;
         }
-        let rows: Vec<_> = blocks
+        let offset =
+            |b: &TextBlock| ((b.y + b.height / 2.0) - (anchor.y + anchor.height / 2.0)).abs();
+        // Photograph perspective can tilt the row. Distant barcodes are excluded.
+        let near: Vec<_> = blocks
             .iter()
             .filter(geometry)
             .filter(|b| {
-                ((b.y + b.height / 2.0) - (anchor.y + anchor.height / 2.0)).abs()
-                    <= (2.5 * anchor.height.max(b.height)).max(0.045)
+                offset(b) <= (2.5 * anchor.height.max(b.height)).max(0.045)
                     && b.x >= anchor.x + anchor.width
                     && b.x - anchor.x <= 0.65
             })
             .collect();
-        found.insert(row_text(rows)?);
+        // Names and addresses above or below can fall inside the tolerance: read only one row.
+        let mut seeds: Vec<_> = near
+            .iter()
+            .copied()
+            .filter(|b| long_number(&b.text))
+            .collect();
+        if seeds.is_empty() {
+            seeds.extend(
+                near.iter()
+                    .copied()
+                    .min_by(|a, b| offset(a).total_cmp(&offset(b))),
+            );
+        }
+        if seeds.is_empty() {
+            return Err(UNCLEAR);
+        }
+        for seed in seeds {
+            let row = near
+                .iter()
+                .copied()
+                .filter(|b| (b.y - seed.y).abs() <= seed.height.max(b.height) * 0.6)
+                .collect();
+            found.insert(row_text(row)?);
+        }
     }
     unique(found)
 }
@@ -210,15 +184,12 @@ where
     if first.is_ok() {
         return Ok(first);
     }
-    let mut candidates = general_information(&blocks);
-    candidates.extend(
-        blocks
-            .iter()
-            .filter(|b| b.text.chars().any(|c| c.is_ascii_digit()) || label(&b.text))
-            .take(8)
-            .cloned(),
-    );
-    candidates.truncate(8);
+    let candidates: Vec<_> = blocks
+        .iter()
+        .filter(|b| b.text.chars().any(|c| c.is_ascii_digit()) || label(&b.text))
+        .take(8)
+        .cloned()
+        .collect();
     let (iw, ih) = (image.width() as f32, image.height() as f32);
     if iw == 0.0 || ih == 0.0 {
         return Ok(first);
@@ -227,7 +198,7 @@ where
         if ![b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite()) {
             continue;
         }
-        let margin = (b.height * 5.0).max(0.05);
+        let margin = (b.height * 3.0).max(0.05);
         let left = ((b.x - 0.65).max(0.0) * iw).floor() as u32;
         let top = ((b.y - margin).max(0.0) * ih).floor() as u32;
         let extra_right = if label(&b.text) { 0.65 } else { 0.05 };
@@ -267,78 +238,36 @@ mod tests {
         }
     }
     #[test]
-    fn keeps_the_full_first_row_for_every_order_format() {
-        for code in [
-            "4235978708-ITC",
-            "4233768137-1- ITC",
-            "Ab  cd / #17.Đ",
-            "abc",
-            "00042",
-            "42359787O8-ITC",
-        ] {
+    fn only_the_order_id_row_is_read() {
+        for code in ["4235978708-ITC", "4233768137-1- ITC", "42359787O8-ITC"] {
             let blocks = [
-                block("GENERAL INFORMATION", 0.47, 0.56),
-                block(code, 0.47, 0.58),
-                block("John Hancock", 0.47, 0.60),
-                block("717 Waterford Road", 0.47, 0.62),
-                block("2892989720", 0.75, 0.82),
+                block("GENERAL INFORMATION", 0.2, 0.22),
+                block("Order ID", 0.2, 0.25),
+                block(code, 0.5, 0.25),
+                block("John Hancock", 0.5, 0.28),
             ];
             assert_eq!(extract(&blocks).unwrap(), code);
         }
+        assert!(extract(&[
+            block("GENERAL INFORMATION", 0.3, 0.4),
+            block("4235978708-ITC", 0.3, 0.42)
+        ])
+        .is_err());
     }
     #[test]
-    fn split_header_and_value_words_keep_case_and_suffix() {
-        assert_eq!(
-            extract(&[
-                block("GENERAL", 0.3, 0.4),
-                block("INFORMATION", 0.43, 0.4),
-                block("4233768137-1-", 0.3, 0.42),
-                block("itc", 0.43, 0.42)
-            ])
-            .unwrap(),
-            "4233768137-1- itc"
-        );
-    }
-    #[test]
-    fn low_confidence_first_row_is_not_skipped_for_another_value() {
-        let mut low = block("4235978708-ITC", 0.3, 0.42);
+    fn low_confidence_or_conflicting_rows_require_review() {
+        let mut low = block("4235978708-ITC", 0.5, 0.2);
         low.confidence = Some(0.2);
+        assert!(extract(&[block("OrderID", 0.2, 0.2), low]).is_err());
         assert!(extract(&[
-            block("GENERAL INFORMATION", 0.3, 0.4),
-            low,
-            block("Address 42", 0.3, 0.44)
+            block("OrderID", 0.2, 0.2),
+            block("4235978708", 0.5, 0.19),
+            block("4245862632", 0.5, 0.22)
         ])
         .is_err());
     }
     #[test]
-    fn arbitrary_numbers_outside_the_value_row_are_not_codes() {
-        for row in [
-            block("4235978708", 0.3, 0.6),
-            block("4235978708", 0.05, 0.42),
-            block("4235978708", 0.3, 0.35),
-        ] {
-            assert!(extract(&[block("GENERAL INFORMATION", 0.3, 0.4), row]).is_err());
-        }
-        assert!(extract(&[block("4235978708-ITC", 0.3, 0.42)]).is_err());
-    }
-    #[test]
-    fn overlapping_disagreement_and_multiple_tables_require_review() {
-        assert!(extract(&[
-            block("GENERAL INFORMATION", 0.3, 0.4),
-            block("A-itc", 0.3, 0.42),
-            block("B-itc", 0.3, 0.42)
-        ])
-        .is_err());
-        assert!(extract(&[
-            block("GENERAL INFORMATION", 0.3, 0.4),
-            block("A-itc", 0.3, 0.42),
-            block("GENERAL INFORMATION", 0.3, 0.7),
-            block("B-itc", 0.3, 0.72)
-        ])
-        .is_err());
-    }
-    #[test]
-    fn old_labels_preserve_the_entire_value() {
+    fn labels_preserve_the_entire_value() {
         assert_eq!(
             extract(&[block("Order ID: ab-1-  itc", 0.1, 0.2)]).unwrap(),
             "ab-1-  itc"
@@ -372,24 +301,7 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn enlarged_header_crop_retains_the_full_value() {
-        let image = image::DynamicImage::new_rgb8(800, 1000);
-        let mut reads = std::collections::VecDeque::from([
-            vec![block("GENERAL INFORMATION", 0.3, 0.4)],
-            vec![block("4235978708-ITC", 0.64, 0.61)],
-        ]);
-        assert_eq!(
-            read_with(image, |_| std::future::ready(Ok(reads
-                .pop_front()
-                .unwrap_or_default())))
-            .await
-            .unwrap()
-            .unwrap(),
-            "4235978708-ITC"
-        );
-    }
-    #[tokio::test]
-    async fn enlarged_row_can_restore_a_missing_legacy_label() {
+    async fn enlarged_row_can_restore_a_missing_label() {
         let image = image::DynamicImage::new_rgb8(800, 1000);
         let mut reads = std::collections::VecDeque::from([
             vec![block("4244230949", 0.5, 0.2)],
