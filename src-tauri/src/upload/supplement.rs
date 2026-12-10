@@ -93,7 +93,7 @@ pub async fn check(
         || input.media_ids.len() > 10
         || input.media_ids.iter().collect::<HashSet<_>>().len() != input.media_ids.len()
     {
-        return Err(invalid("Chọn 1–10 ảnh trong một album"));
+        return Err(invalid("Chọn 1–10 file trong một album"));
     }
     // Album key is an actual media id supplied by album_list. Recheck account, chat and grouped_id.
     let rows:Vec<LocalPhoto>=sqlx::query_as(
@@ -109,21 +109,19 @@ pub async fn check(
         .bind(&input.album_key).bind(account).bind(serde_json::json!(input.media_ids).to_string()).fetch_all(db).await?;
     if rows.len() != input.media_ids.len() {
         return Err(invalid(
-            "Có ảnh không còn trong album hoặc thuộc tài khoản Telegram khác; tải lại danh sách",
+            "Có file không còn trong album hoặc thuộc tài khoản Telegram khác; tải lại danh sách",
         ));
     }
     let mut files = Vec::new();
     for row in rows {
-        if !row.mime_type.starts_with("image/") {
-            return Err(invalid(
-                "Upload bổ sung tại Album chỉ nhận ảnh; bỏ chọn video",
-            ));
+        if !row.mime_type.starts_with("image/") && !row.mime_type.starts_with("video/") {
+            return Err(invalid("Upload bổ sung chỉ nhận ảnh và video"));
         }
         if row.assigned_sub.is_some()
             && row.assigned_pw.as_deref() != Some(input.pw_order_id.as_str())
         {
             return Err(invalid(
-                "Có ảnh đã gán cho đơn khác; bỏ gán trước khi bổ sung",
+                "Có file đã gán cho đơn khác; bỏ gán trước khi bổ sung",
             ));
         }
         if row.receipt_base.as_deref().is_some_and(|v| v != base)
@@ -133,7 +131,7 @@ pub async fn check(
                 .is_some_and(|v| v != input.pw_order_id)
         {
             return Err(invalid(
-                "Có ảnh đã bắt đầu bổ sung cho đơn/server khác; không tự chuyển đích upload",
+                "Có file đã bắt đầu bổ sung cho đơn/server khác; không tự chuyển đích upload",
             ));
         }
         let path = crate::storage::safe_join(dir, &row.local_file_path)?;
@@ -206,7 +204,7 @@ pub async fn check(
             continue;
         }
         if !hashes.insert(file.sha256) {
-            file.mark(Verdict::Blocked, "Trùng nội dung với ảnh khác đang chọn");
+            file.mark(Verdict::Blocked, "Trùng nội dung với file khác đang chọn");
         } else if duplicate(file, &existing) {
             file.mark(
                 Verdict::Done,
@@ -225,7 +223,7 @@ pub async fn check(
     let problem = files
         .iter()
         .any(|f| f.verdict == Verdict::Blocked)
-        .then(|| "Có ảnh không hợp lệ; bỏ chọn hoặc tải lại ảnh trước khi upload".into());
+        .then(|| "Có file không hợp lệ; bỏ chọn hoặc tải lại file trước khi upload".into());
     let file_hashes: Vec<_> = files.iter().map(|f| (&f.media_id, f.sha256)).collect();
     let fingerprint = format!(
         "{:x}",
@@ -277,7 +275,7 @@ where
     let plan = check(db, dir, client, token, base, account, input).await?;
     if input.expected_fingerprint.as_deref() != Some(plan.fingerprint.as_str()) {
         return Err(invalid(
-            "Đơn/server hoặc ảnh đã thay đổi; bấm Tìm đơn để bổ sung lại trước khi gửi",
+            "Đơn/server hoặc file đã thay đổi; bấm Tìm đơn để bổ sung lại trước khi gửi",
         ));
     }
     if let Some(problem) = plan.problem {
@@ -290,7 +288,7 @@ where
         .bind(account).bind(serde_json::json!(input.media_ids).to_string()).bind(&input.pw_order_id).fetch_one(&mut *tx).await?;
     if eligible as usize != plan.files.len() {
         return Err(invalid(
-            "Ảnh đã bị xóa hoặc gán sang đơn khác; kiểm tra lại trước khi bổ sung",
+            "File đã bị xóa hoặc gán sang đơn khác; kiểm tra lại trước khi bổ sung",
         ));
     }
     for file in &plan.files {
@@ -300,8 +298,9 @@ where
     tx.commit().await?;
     for file in &plan.files {
         if !allowed().await {
-            let reason = "Đã dừng do đổi chế độ hoặc tài khoản Telegram; ảnh chưa gửi được giữ lại"
-                .to_string();
+            let reason =
+                "Đã dừng do đổi chế độ hoặc tài khoản Telegram; file chưa gửi được giữ lại"
+                    .to_string();
             mark(db, &file.media_id, "reserved", Some(&reason)).await?;
             result.failed.push(Failure {
                 media_id: file.media_id.clone(),
@@ -367,7 +366,7 @@ where
             result.uploaded.push(file.media_id.clone());
         } else {
             let mut reason =
-                "Chưa xác nhận Industry nhận ảnh; giữ lại và đối chiếu trước lần thử sau"
+                "Chưa xác nhận Industry nhận file; giữ lại và đối chiếu trước lần thử sau"
                     .to_string();
             if let Some(problem) = upload_problem.filter(|s| !s.is_empty()) {
                 reason.push_str(": ");
@@ -395,7 +394,7 @@ where
             }
         } else {
             let reason = sync.err().map(|e| e.to_string()).unwrap_or_else(|| {
-                "Industry đã nhận ảnh nhưng chưa xác nhận đồng bộ CRM; thử lại để đồng bộ".into()
+                "Industry đã nhận file nhưng chưa xác nhận đồng bộ CRM; thử lại để đồng bộ".into()
             });
             for id in &result.uploaded {
                 mark(db, id, "uploaded", Some(&reason)).await?;

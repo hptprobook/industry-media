@@ -1,4 +1,6 @@
 const COMMANDS: &[&str] = &[
+    "desktop_get_settings",
+    "desktop_update_settings",
     "health_check",
     "get_system_info",
     "get_app_paths",

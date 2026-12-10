@@ -37,6 +37,14 @@ describe("append missing album photos", () => {
     await user.click(screen.getByRole("button", { name: "Upload bổ sung (1)" }));
     await waitFor(() => expect(mocks.supplementUpload).toHaveBeenCalledWith({ albumKey: "album", pwOrderId: CODE, mediaIds: ["left"], expectedFingerprint: "checked-server-file" }));
   });
+  it("previews and uploads a selected video", async () => {
+    mocks.supplementCheck.mockResolvedValue({ fingerprint: "checked-server-file", pwOrderId: CODE, status: "qc", existing: 2,
+      files: [{ mediaId: "left", mimeType: "video/mp4", size: 24, verdict: "upload", reasons: [] }], problem: null });
+    setup(); const user = await find();
+    expect(screen.getByText("Video 1: Sẽ thêm file")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Upload bổ sung (1)" }));
+    await waitFor(() => expect(mocks.supplementUpload).toHaveBeenCalledWith({ albumKey: "album", pwOrderId: CODE, mediaIds: ["left"], expectedFingerprint: "checked-server-file" }));
+  });
   it("requires another lookup when the photo selection changes", async () => {
     const { rerender, view } = setup();
     await find();

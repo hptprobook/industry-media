@@ -145,9 +145,8 @@ function AlbumCard({
   const hasSupplement = picked.some((file) => !!file.supplement);
   const uploadProblem = picked.length === 0 ? "Chọn ảnh và video để upload"
     : uploadCode && queue.active(uploadCode) ? "Đơn đang trong hàng đợi upload"
-    : hasSupplement ? "File bổ sung dùng mục Bổ sung ảnh"
+    : hasSupplement ? "File bổ sung dùng mục Bổ sung ảnh/video"
     : !sameOrder || !uploadCode ? "Chọn một đơn hoặc chọn file đã gán cùng đơn"
-    : photos < 1 || videos < 1 ? "Cần ít nhất 1 ảnh và 1 video"
     : photos > 4 || videos > 1 ? "Tối đa 4 ảnh và 1 video mỗi lần upload"
     : photos + videos !== picked.length ? "Chỉ upload ảnh và video"
     : undefined;
@@ -297,7 +296,7 @@ function AlbumCard({
             ))}
           </Flex>
         )}
-        <Collapse size="small" items={[{ key: "supplement", label: "Bổ sung ảnh vào đơn đã upload",
+        <Collapse size="small" items={[{ key: "supplement", label: "Bổ sung ảnh/video vào đơn đã upload",
           children: <SupplementUpload albumKey={album.key} mediaIds={mediaIds}
             disabled={assign.isPending || remove.isPending || queued} compact onBusyChange={setSupplementBusy} /> }]} />
         <Flex gap={12} wrap>

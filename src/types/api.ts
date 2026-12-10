@@ -1,3 +1,8 @@
+export interface DesktopSettings {
+  runInBackground: boolean;
+  launchAtLogin: boolean;
+}
+
 // Mirrors Rust DTOs in src-tauri/src (serde camelCase). Keep in sync manually.
 
 export type LogLevel = "error" | "warn" | "info" | "debug" | "trace";

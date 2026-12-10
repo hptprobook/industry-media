@@ -8,6 +8,8 @@
     "core:app:default",
     "core:event:default",
     "core:window:default",
+    "allow-desktop-get-settings",
+    "allow-desktop-update-settings",
     "allow-health-check",
     "allow-get-system-info",
     "allow-get-app-paths",

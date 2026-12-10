@@ -14,6 +14,7 @@ pub mod commands;
 pub mod config;
 pub mod core;
 pub mod database;
+pub mod desktop;
 pub mod industry;
 pub mod jobs;
 pub mod monitoring;
@@ -41,6 +42,20 @@ struct LogGuard(#[allow(dead_code)] Option<tracing_appender::non_blocking::Worke
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !args.iter().any(|arg| arg == "--background") {
+                desktop::show_main(app);
+            }
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--background"]),
+        ))
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                desktop::close_requested(window, api);
+            }
+        })
         .setup(|app| {
             setup(app).map_err(|e| {
                 eprintln!("startup failed: {e:?}");
@@ -48,6 +63,8 @@ pub fn run() {
             })
         })
         .invoke_handler(tauri::generate_handler![
+            desktop::desktop_get_settings,
+            desktop::desktop_update_settings,
             commands::health_check,
             commands::get_system_info,
             commands::get_app_paths,
@@ -116,6 +133,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Industry Media desktop application")
         .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = &event {
+                desktop::show_main(app);
+            }
             if let tauri::RunEvent::Exit = event {
                 let state = app.state::<AppState>();
                 let (jobs, telegram) = (state.jobs.clone(), state.telegram.clone());
@@ -259,6 +280,7 @@ fn setup(app: &mut tauri::App) -> AppResult<()> {
         http,
         started_at: std::time::Instant::now(),
     });
+    desktop::setup(app.handle(), &app.state::<AppState>().paths.data_dir);
     tauri::async_runtime::spawn(async move {
         let started = async {
             m.prepare().await?;

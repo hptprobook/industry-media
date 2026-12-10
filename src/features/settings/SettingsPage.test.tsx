@@ -6,6 +6,8 @@ import { AppProviders } from "../../app/AppProviders";
 import { configFixture } from "../../test/fixtures";
 
 const mocks = vi.hoisted(() => ({
+  desktopGetSettings: vi.fn(async () => ({ runInBackground: false, launchAtLogin: false })),
+  desktopUpdateSettings: vi.fn(),
   getConfig: vi.fn(),
   updateConfig: vi.fn(),
   industryGetSession: vi.fn(async () => ({ state: "notConfigured" })),

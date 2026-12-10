@@ -1,3 +1,4 @@
+import { DesktopSettingsCard } from "./DesktopSettingsCard";
 import { useEffect } from "react";
 import {
   App,
@@ -67,6 +68,7 @@ export function SettingsPage() {
       <Typography.Title level={3} style={{ margin: 0 }}>
         Cài đặt
       </Typography.Title>
+      <DesktopSettingsCard />
       {error && <QueryError error={error} title="Không đọc được cấu hình" />}
       {isLoading && <Skeleton active />}
       {data && (

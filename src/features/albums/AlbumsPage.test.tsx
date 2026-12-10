@@ -116,7 +116,7 @@ describe("AlbumsPage", () => {
     await user.click(within(dialog).getByRole("button", { name: "Xoá file" }));
     await waitFor(() => expect(mocks.libraryDelete).toHaveBeenCalledWith(["m2"]));
     expect(mocks.uploadOrder).not.toHaveBeenCalled();
-    await user.click(screen.getByText("Bổ sung ảnh vào đơn đã upload"));
+    await user.click(screen.getByText("Bổ sung ảnh/video vào đơn đã upload"));
     expect(await screen.findByRole("textbox", { name: /Mã đơn bổ sung/ })).toBeTruthy();
   });
   it("uploads just the chosen photo and video belonging to one order", async () => {
@@ -126,12 +126,23 @@ describe("AlbumsPage", () => {
     const user = userEvent.setup(); setup();
     await screen.findByText("Gán một phần 2/3");
     await user.click(screen.getByRole("checkbox", { name: "File 1" }));
-    expect(screen.getByRole("button", { name: /Upload \(1\)/ })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: /Upload \(1\)/ })).toHaveProperty("disabled", false);
     await user.click(screen.getByRole("checkbox", { name: "File 3 · video" }));
     await user.click(screen.getByRole("button", { name: /Upload \(2\)/ }));
     await waitFor(() => expect(mocks.uploadOrder).toHaveBeenCalledWith("4259999999", ["m1", "m3"]));
     expect(mocks.albumAssign).not.toHaveBeenCalled();
     expect(mocks.libraryDelete).not.toHaveBeenCalled();
+  });
+  it.each(["image/jpeg", "video/mp4"])("manually uploads one %s without requiring the other kind", async (mimeType) => {
+    const value = await mocks.albumList();
+    value.items[0].files = [{ ...value.items[0].files[0], mimeType }];
+    mocks.albumList.mockResolvedValue(value);
+    mocks.uploadOrder.mockResolvedValue({ uploaded: ["m1"], failed: [], approval: null });
+    const user = userEvent.setup(); setup();
+    await screen.findByText("Đơn 4259999999");
+    await user.click(screen.getByRole("checkbox", { name: mimeType.startsWith("video/") ? "File 1 · video" : "File 1" }));
+    await user.click(screen.getByRole("button", { name: /Upload \(1\)/ }));
+    await waitFor(() => expect(mocks.uploadOrder).toHaveBeenCalledWith("4259999999", ["m1"]));
   });
   it("does not upload mixed or unassigned files without choosing a target order", async () => {
     const user = userEvent.setup(); setup();

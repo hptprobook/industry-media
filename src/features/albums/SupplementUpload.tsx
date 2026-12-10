@@ -13,9 +13,9 @@ export function SupplementUpload({ albumKey, mediaIds, disabled, compact = false
   const { notification } = App.useApp();
   const upload = useSupplementUpload((result) => notification.open({
     type: result.failed.length || !result.crmSynced || result.cleanupFailed ? "warning" : "success",
-    title: `Industry đã nhận ${result.uploaded.length} ảnh (${result.alreadyPresent.length} ảnh đã có)`,
+    title: `Industry đã nhận ${result.uploaded.length} file (${result.alreadyPresent.length} file đã có)`,
     description: [result.crmSynced ? "Đã đồng bộ CRM, giữ nguyên trạng thái đơn." : result.syncProblem,
-      ...result.failed.map((file) => file.reason), result.cleanupFailed ? `Chưa dọn được ${result.cleanupFailed} ảnh local.` : ""].filter(Boolean).join(" "),
+      ...result.failed.map((file) => file.reason), result.cleanupFailed ? `Chưa dọn được ${result.cleanupFailed} file local.` : ""].filter(Boolean).join(" "),
     duration: result.crmSynced && result.failed.length === 0 ? 4 : 8,
   }));
   const input = { albumKey, pwOrderId: code.trim(), mediaIds };
@@ -40,11 +40,11 @@ export function SupplementUpload({ albumKey, mediaIds, disabled, compact = false
         <Flex gap={8} wrap><Typography.Text strong>Đơn {plan.pwOrderId}</Typography.Text><Tag>{plan.status}</Tag><Tag>Đã có {plan.existing} media</Tag></Flex>
         {plan.problem && <Notify type="error" title={plan.problem} />}
         {plan.files.map((file, index) => <Typography.Text key={file.mediaId} type={file.verdict === "blocked" ? "danger" : "secondary"}>
-          Ảnh {index + 1}: {file.verdict === "done" ? "Đã có trên đơn, không gửi lại" : file.verdict === "blocked" ? "Bị chặn" : file.verdict === "review" ? "Cần kiểm tra lại" : "Sẽ thêm ảnh"}{file.reasons.length > 0 && ` · ${file.reasons.join("; ")}`}
+          {file.mimeType.startsWith("video/") ? "Video" : "Ảnh"} {index + 1}: {file.verdict === "done" ? "Đã có trên đơn, không gửi lại" : file.verdict === "blocked" ? "Bị chặn" : file.verdict === "review" ? "Cần kiểm tra lại" : "Sẽ thêm file"}{file.reasons.length > 0 && ` · ${file.reasons.join("; ")}`}
         </Typography.Text>)}
       </>}
       {check.error && <QueryError error={check.error} title="Không tìm/kiểm tra được đơn" />}
-      {upload.error && <QueryError error={upload.error} title="Chưa bổ sung được ảnh" />}
+      {upload.error && <QueryError error={upload.error} title="Chưa bổ sung được file" />}
     </Flex>;
-  return compact ? content : <Card size="small" title="Bổ sung ảnh còn sót">{content}</Card>;
+  return compact ? content : <Card size="small" title="Bổ sung file còn sót">{content}</Card>;
 }

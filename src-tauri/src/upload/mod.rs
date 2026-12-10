@@ -105,6 +105,9 @@ pub struct OrderPlan {
     /// Remote files that survive this upload (old QC media never count toward the new set).
     #[serde(skip)]
     retained: Vec<MediaCapture>,
+    /// Automatic uploads of neon SKUs require two photos. Refreshed from Industry SKU names.
+    #[serde(skip)]
+    min_images: usize,
     /// Ids written down by an earlier upload that did not finish removing.
     #[serde(skip)]
     stale: Vec<String>,
@@ -121,7 +124,7 @@ pub struct OrderPlan {
 
 #[derive(Default)]
 struct MediaKinds {
-    image: bool,
+    images: usize,
     video: bool,
 }
 
@@ -133,26 +136,36 @@ impl MediaKinds {
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
-        self.image |= mime.starts_with("image/");
+        self.images += usize::from(mime.starts_with("image/"));
         self.video |= mime.starts_with("video/");
     }
 
-    fn problem(&self) -> Option<String> {
-        let missing = match (self.image, self.video) {
+    fn problem(&self, min_images: usize) -> Option<String> {
+        if self.images >= min_images && self.video {
+            return None;
+        }
+        if min_images > 1 {
+            return Some("Đơn có SKU neon cần ít nhất 2 ảnh và 1 video để tự động upload và gửi Pending Approval".into());
+        }
+        let missing = match (self.images > 0, self.video) {
             (true, true) => return None,
             (true, false) => "Thiếu video",
             (false, true) => "Thiếu ảnh",
             (false, false) => "Thiếu ảnh và video",
         };
         Some(format!(
-            "{missing}: mỗi đơn cần ít nhất 1 ảnh và 1 video để upload và gửi Pending Approval"
+            "{missing}: mỗi đơn cần ít nhất 1 ảnh và 1 video để tự động upload và gửi Pending Approval"
         ))
     }
 }
 
 /// Count only server files that remain and valid files actually selected, not unrelated local
 /// assignments or old QC captures that are about to be deleted. Unknown remote MIME proves neither.
-fn media_requirement(order: &OrderPlan, chosen: Option<&[String]>) -> Option<String> {
+fn media_requirement(
+    order: &OrderPlan,
+    chosen: Option<&[String]>,
+    require_pair: bool,
+) -> Option<String> {
     let mut slots = crate::artwork::selection::Slots::default();
     for file in &order.files {
         if chosen.is_none_or(|ids| ids.contains(&file.media_id)) && !slots.add(&file.mime_type) {
@@ -160,6 +173,9 @@ fn media_requirement(order: &OrderPlan, chosen: Option<&[String]>) -> Option<Str
                 "Bộ artwork mỗi đơn tối đa 4 ảnh và 1 video; bỏ chọn media vượt giới hạn".into(),
             );
         }
+    }
+    if !require_pair {
+        return None;
     }
     let mut kinds = MediaKinds::default();
     for media in &order.retained {
@@ -169,15 +185,12 @@ fn media_requirement(order: &OrderPlan, chosen: Option<&[String]>) -> Option<Str
     }
     for file in &order.files {
         if chosen.is_none_or(|ids| ids.contains(&file.media_id))
-            && matches!(
-                file.verdict,
-                Verdict::Upload | Verdict::Review | Verdict::Done
-            )
+            && matches!(file.verdict, Verdict::Upload | Verdict::Review)
         {
             kinds.add(&file.mime_type);
         }
     }
-    kinds.problem()
+    kinds.problem(order.min_images)
 }
 
 #[derive(Debug, Serialize)]
@@ -344,6 +357,7 @@ pub async fn local(db: &SqlitePool, media_dir: &Path) -> AppResult<Vec<OrderPlan
                 to_remove: 0,
                 remove: Vec::new(),
                 retained: Vec::new(),
+                min_images: 1,
                 stale: Vec::new(),
             }),
         }
@@ -452,7 +466,7 @@ pub async fn check_remote(
     mark_copies(&mut orders);
     for order in &mut orders {
         if order.problem.is_none() {
-            order.problem = media_requirement(order, None);
+            order.problem = media_requirement(order, None, false);
         }
         if let Some(problem) = &order.problem {
             for file in &mut order.files {
@@ -510,6 +524,22 @@ impl Lookup<'_> {
             of_child.sort_by(|a, b| a.sub_barcode.cmp(&b.sub_barcode));
             items.extend(of_child);
         }
+        let neon = |sku: &str| sku.to_ascii_lowercase().contains("neon");
+        order.min_images = if detail["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|child| child["sku"].as_str())
+            .any(neon)
+            || items
+                .iter()
+                .filter_map(|item| item.sku.as_deref())
+                .any(neon)
+        {
+            2
+        } else {
+            1
+        };
         order.qc_error = items.iter().any(|i| i.status.as_deref() == Some(QC_ERROR));
         // A "QC error" item takes media once it has been moved to finish.
         let ready = |i: &&SubItem| {
@@ -684,7 +714,7 @@ async fn upload_selected(
     };
     outcome.order_id = order.order_id.clone();
     // Check the exact selection, before uploading, reopening QC or deleting any old file.
-    if let Some(reason) = media_requirement(&order, Some(chosen)) {
+    if let Some(reason) = media_requirement(&order, Some(chosen), !allow_review) {
         let reason = order.problem.clone().unwrap_or(reason);
         outcome.failed = chosen
             .iter()
@@ -845,7 +875,7 @@ async fn upload_selected(
     }
     if !outcome.uploaded.is_empty() && outcome.failed.is_empty() && !cancelled() {
         // The files are in whatever happens here, so a failure is reported beside them.
-        outcome.approval = Some(match approve(client, token, &order).await {
+        outcome.approval = Some(match approve(client, token, &order, !allow_review).await {
             Ok(approval) => approval,
             Err(error) => Approval {
                 state: ApprovalState::Failed,
@@ -880,7 +910,7 @@ pub async fn resend_approval(
         .ok_or_else(|| {
             IndustryError::InvalidInput("Đơn chưa có file nào được upload từ app".into())
         })?;
-    let mut approval = approve(client, token, &order).await?;
+    let mut approval = approve(client, token, &order, false).await?;
     approval.on_industry = already_there(order).collect();
     Ok(approval)
 }
@@ -889,11 +919,12 @@ async fn approve(
     client: &dyn IndustryClient,
     token: &AccessToken,
     order: &OrderPlan,
+    require_pair: bool,
 ) -> IndustryResult<Approval> {
     let Some(id) = order.order_id.as_deref() else {
         return Err(IndustryError::Decode);
     };
-    // Uploaded responses alone do not prove the pair still exists. Re-read the order's media.
+    // Re-read the order status and, for automatic uploads, verify the pair still exists.
     let mut actual = order.clone();
     actual.files.clear();
     actual.problem = None;
@@ -901,7 +932,7 @@ async fn approve(
     if let Some(reason) = actual
         .problem
         .clone()
-        .or_else(|| media_requirement(&actual, Some(&[])))
+        .or_else(|| media_requirement(&actual, Some(&[]), require_pair))
     {
         return Err(IndustryError::InvalidInput(reason));
     }

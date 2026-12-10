@@ -1,5 +1,6 @@
 import { invoke, isTauri, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 import type {
+  DesktopSettings,
   AlbumPage,
   SupplementInput,
   SupplementPlan,
@@ -81,6 +82,8 @@ async function call<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions):
 }
 
 export const backend = {
+  desktopGetSettings: () => call<DesktopSettings>("desktop_get_settings"),
+  desktopUpdateSettings: (settings: DesktopSettings) => call<DesktopSettings>("desktop_update_settings", { settings }),
   packagingList: (filter: string, limit: number, offset: number) => call<PackagingOverview>("packaging_list", { filter, limit, offset }),
   packagingSetIgnored: (input: PackagingIgnoreInput) => call<number>("packaging_set_ignored", { input }),
   packagingScan: (rescan = false) => call<boolean>("packaging_scan", { rescan }),

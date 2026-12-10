@@ -208,7 +208,7 @@ async fn failed_crm_sync_keeps_photo_and_retry_only_syncs_without_uploading_twic
     f.no_status_or_delete_calls();
 }
 #[tokio::test]
-async fn rejects_other_album_account_video_order_or_initial_empty_order_before_upload() {
+async fn rejects_other_album_account_order_or_initial_empty_order_before_upload() {
     let f = Fixture::new("qc").await;
     assert!(check(
         &f.db,
@@ -248,6 +248,18 @@ async fn rejects_other_album_account_video_order_or_initial_empty_order_before_u
         .execute(&f.db)
         .await
         .unwrap();
+    let plan = check(
+        &f.db,
+        f.dir.path(),
+        &f.client,
+        &f.token,
+        BASE,
+        1,
+        &f.input(&["one"]),
+    )
+    .await
+    .unwrap();
+    assert!(plan.problem.is_some()); // A JPEG renamed to video still fails the signature check.
     assert!(f.send(&f.input(&["one"])).await.is_err());
 }
 #[tokio::test]
@@ -376,4 +388,48 @@ async fn old_approval_cleanup_cannot_delete_a_photo_waiting_for_supplement_sync(
     let cleaned = crate::upload::cleanup::sweep(&f.db, &dirs).await.unwrap();
     assert_eq!(cleaned.deleted, 0);
     assert!(f.dir.path().join("one").exists());
+}
+
+#[tokio::test]
+async fn supplements_video_alone_or_with_photos_without_changing_status_and_retry_does_not_duplicate(
+) {
+    for mixed in [false, true] {
+        let f = Fixture::new("qc").await;
+        let mut bytes = vec![0u8; 24];
+        bytes[4..8].copy_from_slice(b"ftyp");
+        std::fs::write(f.dir.path().join("one"), bytes).unwrap();
+        sqlx::query(
+            "UPDATE telegram_media SET media_type='video',mime_type='video/mp4' WHERE id='one'",
+        )
+        .execute(&f.db)
+        .await
+        .unwrap();
+        let selected = if mixed {
+            vec!["one", "two"]
+        } else {
+            vec!["one"]
+        };
+        let input = f.checked(&selected).await;
+        let result = f.send(&input).await.unwrap();
+        assert_eq!(result.uploaded.len(), selected.len());
+        assert!(result.failed.is_empty() && result.crm_synced);
+        let remote = f.client.media_by_order(&f.token, ORDER).await.unwrap();
+        assert_eq!(remote.len(), 2 + selected.len());
+        assert!(remote
+            .iter()
+            .any(|m| m.mime_type.as_deref() == Some("video/mp4")));
+        let retry = f.checked(&selected).await;
+        let result = f.send(&retry).await.unwrap();
+        assert_eq!(result.uploaded.len(), selected.len());
+        assert_eq!(result.already_present.len(), selected.len());
+        assert_eq!(
+            f.client
+                .calls()
+                .iter()
+                .filter(|c| **c == "upload_media")
+                .count(),
+            selected.len()
+        );
+        f.no_status_or_delete_calls();
+    }
 }

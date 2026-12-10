@@ -77,10 +77,12 @@ upload, không đổi gì trên Industry hay Telegram.
 
 ## Upload (Phase 09)
 
-Mỗi đơn bắt buộc **ít nhất 1 ảnh + 1 video** mới được upload và gửi Pending Approval, áp dụng cả upload tay,
-tự động và gửi lại duyệt. Đơn thường tính file được chọn cùng media đã có trên Industry; đơn QC thay media
+Chỉ **auto-upload** yêu cầu mỗi đơn có **ít nhất 1 ảnh + 1 video** trước khi upload và gửi Pending Approval.
+Đơn có tên SKU chứa `neon` (không phân biệt hoa/thường) yêu cầu **ít nhất 2 ảnh + 1 video** khi auto-upload; nhận diện từ SKU của bất kỳ item nào trong đơn, không dùng ảnh/artwork.
+Upload thủ công và gửi lại duyệt thủ công cho phép chỉ có ảnh hoặc chỉ có video.
+Với auto-upload, đơn thường tính file được chọn cùng media đã có trên Industry; đơn QC thay media
 không tính media cũ sẽ bị xóa. Thiếu một loại thì giữ cả đơn, không upload, không chuyển trạng thái/xóa media QC.
-Trước Pending Approval, app đọc lại media thực tế trên Industry; video chưa upload ở local không được tính.
+Trước Pending Approval tự động, app đọc lại media thực tế trên Industry; video chưa upload ở local không được tính.
 Media trên Industry chưa rõ MIME type không được dùng làm bằng chứng đủ ảnh/video.
 
 Upload media trực tiếp từ từng đơn hoặc album.
@@ -214,19 +216,19 @@ App giữ ảnh gốc và bản tách nền, đồng thời tách tối đa bố
 
 Phiên bản cache XFeat mới sẽ tính lại artwork/media từ dữ liệu đang có khi đồng bộ/quét ở bản app mới. Bản artwork đầy đủ trong cache được ưu tiên hơn thumbnail. Sheet không có khoảng trống đủ rõ vẫn được so bằng ảnh gốc; không đảm bảo mọi bố cục đều tách được.
 
-## Bổ sung ảnh còn sót sau Media / QC Pass
+## Bổ sung ảnh/video còn sót sau Media / QC Pass
 
-Tại **Album**, chọn các ảnh còn sót, nhập mã trong **Bổ sung ảnh còn sót**, bấm **Tìm đơn để bổ sung** để xem đúng mã/trạng thái và số media đã có, rồi bấm **Upload bổ sung**. Tìm được cả đơn đã rời hàng chờ Media; cần đăng nhập Telegram/Industry và quyền upload, tắt dry-run trước khi gửi tay (không cần tắt tự động).
+Tại **Album**, chọn các ảnh/video còn sót, nhập mã trong **Bổ sung ảnh/video vào đơn đã upload**, bấm **Tìm đơn để bổ sung** để xem đúng mã/trạng thái và số media đã có, rồi bấm **Upload bổ sung**. Tìm được cả đơn đã rời hàng chờ Media; cần đăng nhập Telegram/Industry và quyền upload, tắt dry-run trước khi gửi tay (không cần tắt tự động).
 
-Chức năng bổ sung yêu cầu1–10ảnh trong đúng một album và đơn đã có media trên Industry. Chỉ thêm ảnh đã chọn, giữ media cũ và trạng thái Industry/CRM, không cần chọn thêm video. Đơn QC Lỗi dùng luồng xử lý QC riêng; đơn chưa có media dùng upload Media lần đầu.
+Chức năng bổ sung yêu cầu 1–10 file ảnh/video trong đúng một album và đơn đã có media trên Industry. Chỉ thêm file đã chọn, giữ media cũ và trạng thái Industry/CRM; có thể chỉ chọn ảnh hoặc chỉ chọn video. Đơn QC Lỗi dùng luồng xử lý QC riêng; đơn chưa có media dùng upload Media lần đầu.
 
-Ảnh đã có tên hash trên đơn sẽ được đối chiếu để tránh gửi lại. Khi đồng bộ CRM lỗi hoặc phản hồi upload chưa rõ, giữ ảnh và biên nhận trong album để thử lại. Ảnh được bổ sung chỉ dọn local sau khi xác nhận đồng bộ CRM, không like cả album; các ảnh chưa chọn vẫn giữ nguyên. Nếu mã đơn/server/file thay đổi sau bước tìm, app yêu cầu tìm lại trước khi gửi.
+File đã có tên hash trên đơn sẽ được đối chiếu để tránh gửi lại. Khi đồng bộ CRM lỗi hoặc phản hồi upload chưa rõ, giữ file và biên nhận trong album để thử lại. File được bổ sung chỉ dọn local sau khi xác nhận đồng bộ CRM, không like cả album; các file chưa chọn vẫn giữ nguyên. Nếu mã đơn/server/file thay đổi sau bước tìm, app yêu cầu tìm lại trước khi gửi.
 
 Khi nhiều media cùng khớp nhiều đơn, từng media được chọn đích riêng; không gán toàn bộ album theo điểm của một ảnh. Điểm cao nhất bằng nhau giữa các mã đơn khác nhau thì giữ lại để xem thủ công. Gán tay/confirmation đã có và các lựa chọn “Nhầm” vẫn được giữ. Thứ tự gợi ý tại Media và Album dùng chung cách ưu tiên điểm này.
 
 ### Giới hạn bộ media artwork
 
-Mỗi mã đơn (gộp các sub-barcode) được ghép tối đa **4 ảnh và 1 video**; vẫn cần ít nhất 1 ảnh + 1 video để upload/Pending Approval. Không áp dụng quota này cho luồng Đóng gói hoặc Upload bổ sung.
+Mỗi mã đơn (gộp các sub-barcode) được ghép tối đa **4 ảnh và 1 video**; chỉ auto-upload cần ít nhất 1 ảnh + 1 video để upload/Pending Approval. Không áp dụng quota này cho luồng Đóng gói hoặc Upload bổ sung.
 
 Sau khi quét toàn bộ, app chấm lại các gán tự động chưa upload, ưu tiên nội dung chữ đã xác minh đầy đủ, sau đó đến số điểm hình học hợp lệ. Mỗi file chọn đơn có điểm cao nhất, điểm bằng nhau giữa các đơn được giữ lại để kiểm tra. Trong cùng đơn chọn tối đa 4 ảnh/1 video có điểm cao nhất; media tự gán yếu/sai có thể bị thay, nhưng file gốc vẫn ở album. Không đẩy file dư sang đơn có điểm thấp hơn chỉ để lấp chỗ. Đây là mức trần: không ghép media không đủ bằng chứng để lấy đủ 4 ảnh.
 
@@ -253,3 +255,12 @@ Video lấy hai frame ở25% và75% thời lượng, dùng chung cho OCR và so 
 Media cũng hiển thị các file đã khớp hình nhưng chưa xác minh chữ, với nhãn **Hình khớp, cần kiểm tra chữ**. Có thể chọn từng file hoặc bấm **Khớp hết** (gồm cả nhóm này); app không tự gán và không tự upload nhóm này khi bạn chưa chọn. Những file đã xác minh vẫn giữ luồng hiện có.
 
 Đơn còn media đã gán được ưu tiên ở đầu trang Media, kể cả khi không còn trong bản danh sách hàng chờ vừa đồng bộ. Đơn giữ lại theo lựa chọn được coi là ngoài hàng chờ tự động; app không tự suy ra trạng thái hiện tại của đơn.
+
+## Khởi động & chạy ngầm
+
+Trong **Cài đặt → Khởi động & chạy ngầm**, bật tùy chọn rồi bấm **Lưu cài đặt chạy nền**:
+
+- **Tiếp tục chạy khi đóng cửa sổ**: nút đóng ẩn cửa sổ; app tiếp tục tải và xử lý media. Mở lại từ biểu tượng tray Windows/menu bar macOS hoặc mở app lần nữa. Chọn **Thoát hẳn** trong menu biểu tượng để dừng app.
+- **Khởi động cùng Windows/macOS**: app chạy khi đăng nhập máy. Khi bật cả hai tùy chọn, app khởi động ẩn trong tray/menu bar.
+
+Mặc định cả hai tùy chọn tắt. Chỉ đăng ký hoặc gỡ login item khi lưu lựa chọn; app không tự bật khi khởi chạy. Một instance duy nhất xử lý dữ liệu. Nếu tray lỗi, app vẫn mở cửa sổ và cho phép đóng bình thường.

@@ -253,7 +253,7 @@ async fn cleanup_retries_failed_deletion_and_keeps_reassigned_media() {
 const EDIT: [&str; 2] = [permission::ORDERS_READ, permission::ORDERS_EDIT];
 
 #[tokio::test]
-async fn missing_either_kind_blocks_manual_and_automatic_upload_before_any_write() {
+async fn missing_either_kind_is_allowed_manually_but_blocks_automatic_upload() {
     for automatic in [false, true] {
         for video_only in [false, true] {
             let (dir, db) = setup().await;
@@ -265,12 +265,7 @@ async fn missing_either_kind_blocks_manual_and_automatic_upload_before_any_write
                 assigned(&db, dir.path(), "one", "SB1", "PW1", 20).await;
             }
             let check = dry_run(&db, dir.path(), &mock, &token).await;
-            let problem = check.orders[0].problem.as_ref().unwrap();
-            assert!(problem.contains(if video_only {
-                "Thiếu ảnh"
-            } else {
-                "Thiếu video"
-            }));
+            assert!(check.orders[0].problem.is_none());
             let plan = only_order(&db, dir.path()).await;
             let result = if automatic {
                 super::upload_automatic_order(&db, &mock, &token, plan, &["one".into()]).await
@@ -278,9 +273,20 @@ async fn missing_either_kind_blocks_manual_and_automatic_upload_before_any_write
                 upload_order(&db, &mock, &token, plan, &["one".into()]).await
             }
             .unwrap();
-            assert!(result.uploaded.is_empty() && result.approval.is_none());
-            assert_eq!(result.failed.len(), 1);
-            assert!(writes(&mock).is_empty());
+            if automatic {
+                assert!(result.uploaded.is_empty() && result.approval.is_none());
+                assert_eq!(result.failed.len(), 1);
+                assert!(result.failed[0].reason.contains(if video_only {
+                    "Thiếu ảnh"
+                } else {
+                    "Thiếu video"
+                }));
+                assert!(writes(&mock).is_empty());
+            } else {
+                assert_eq!(result.uploaded, ["one"]);
+                assert!(result.failed.is_empty());
+                assert_eq!(result.approval.unwrap().state, ApprovalState::Confirmed);
+            }
             assert!(dir.path().join("one").exists());
         }
     }
@@ -293,7 +299,7 @@ async fn only_the_selected_set_counts_and_a_complete_pair_uploads_normally() {
     mock.set_media("SB3", Vec::new());
     assigned(&db, dir.path(), "photo", "SB1", "PW1", 20).await;
     assigned_video(&db, dir.path(), "video").await;
-    let incomplete = upload_order(
+    let incomplete = super::upload_automatic_order(
         &db,
         &mock,
         &token,
@@ -318,7 +324,7 @@ async fn only_the_selected_set_counts_and_a_complete_pair_uploads_normally() {
 }
 
 #[tokio::test]
-async fn approval_retry_requires_the_pair_on_industry_not_an_unuploaded_local_video() {
+async fn manual_approval_retry_allows_photo_without_uploaded_video() {
     let (dir, db) = setup().await;
     let (mock, token) = server(&EDIT).await;
     mock.set_media("SB3", Vec::new());
@@ -333,10 +339,15 @@ async fn approval_retry_requires_the_pair_on_industry_not_an_unuploaded_local_vi
     let mut on_server = old_media(OLD_A, "SB1");
     on_server.file_name = photo.upload_name();
     mock.set_media("SB1", vec![on_server]);
-    let refused = resend_approval(&mock, &token, only_order(&db, dir.path()).await).await;
-    assert!(refused.unwrap_err().to_string().contains("Thiếu video"));
+    let automatic = super::approve(
+        &mock,
+        &token,
+        &dry_run(&db, dir.path(), &mock, &token).await.orders[0],
+        true,
+    )
+    .await;
+    assert!(automatic.unwrap_err().to_string().contains("Thiếu video"));
     assert!(mock.completed_order_ids().is_empty());
-    mock.set_media("SB3", vec![remote_video(OLD_B, "SB3")]);
     let allowed = resend_approval(&mock, &token, only_order(&db, dir.path()).await)
         .await
         .unwrap();
@@ -355,7 +366,7 @@ async fn old_qc_video_cannot_satisfy_the_replacement_pair() {
         ],
     );
     assigned(&db, dir.path(), "new-photo", "SB1", "PW1", 30).await;
-    let outcome = upload_order(
+    let outcome = super::upload_automatic_order(
         &db,
         &mock,
         &token,
@@ -785,4 +796,128 @@ async fn artwork_selection_over_four_images_or_one_video_never_writes() {
         assert_eq!(outcome.failed.len(), ids.len());
         assert!(outcome.failed.iter().all(|f| f.reason.contains("tối đa")));
     }
+}
+
+fn neon_sku(mock: &MockIndustryClient, on_sub_item: bool) {
+    mock.set_order_detail(
+        "PW1",
+        serde_json::json!({ "orderId": ORDER_ONE, "children": [
+            { "itemId": ITEM_ONE, "sku": "MUG" },
+            { "itemId": ITEM_TWO, "sku": if on_sub_item { "SIGN" } else { "LED-NeOn-Sign" } },
+        ]}),
+    );
+    if on_sub_item {
+        mock.set_sub_items(
+            ITEM_TWO,
+            vec![SubItem {
+                sub_barcode: "SB3".into(),
+                status: Some("qc".into()),
+                sku: Some("NeOn Sign".into()),
+            }],
+        );
+    }
+}
+
+#[tokio::test]
+async fn neon_sku_on_any_item_requires_two_photos_only_for_automatic_upload() {
+    for on_sub_item in [false, true] {
+        for automatic in [false, true] {
+            for photos in [1, 2] {
+                let (dir, db) = setup().await;
+                let (mock, token) = server(&EDIT).await;
+                neon_sku(&mock, on_sub_item);
+                let mut chosen = Vec::new();
+                for n in 0..photos {
+                    let id = format!("p{n}");
+                    assigned(&db, dir.path(), &id, "SB1", "PW1", 30 + n).await;
+                    chosen.push(id);
+                }
+                let plan = only_order(&db, dir.path()).await;
+                let result = if automatic {
+                    super::upload_automatic_order(&db, &mock, &token, plan, &chosen).await
+                } else {
+                    upload_order(&db, &mock, &token, plan, &chosen).await
+                }
+                .unwrap();
+                if automatic && photos == 1 {
+                    assert!(result.uploaded.is_empty());
+                    assert!(result.failed[0].reason.contains("2 ảnh"));
+                    assert!(writes(&mock).is_empty());
+                } else {
+                    assert_eq!(result.uploaded, chosen);
+                    assert_eq!(result.approval.unwrap().state, ApprovalState::Confirmed);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn neon_counts_retained_photos_but_does_not_count_a_done_file_twice() {
+    for already_uploaded in [false, true] {
+        let (dir, db) = setup().await;
+        let (mock, token) = server(&EDIT).await;
+        neon_sku(&mock, false);
+        assigned(&db, dir.path(), "photo", "SB1", "PW1", 30).await;
+        let plan = only_order(&db, dir.path()).await;
+        let mut remote = old_media(OLD_A, "SB1");
+        if already_uploaded {
+            remote.file_name = plan.files[0].upload_name();
+        }
+        mock.set_media("SB1", vec![remote]);
+        let result = super::upload_automatic_order(&db, &mock, &token, plan, &["photo".into()])
+            .await
+            .unwrap();
+        if already_uploaded {
+            assert!(result.uploaded.is_empty());
+            assert!(result.failed[0].reason.contains("2 ảnh"));
+            assert!(writes(&mock).is_empty());
+        } else {
+            assert_eq!(result.uploaded, ["photo"]);
+            assert_eq!(result.approval.unwrap().state, ApprovalState::Confirmed);
+        }
+    }
+}
+
+#[tokio::test]
+async fn neon_rechecks_server_photo_count_before_automatic_approval() {
+    let (dir, db) = setup().await;
+    let (mock, token) = server(&EDIT).await;
+    neon_sku(&mock, false);
+    assigned(&db, dir.path(), "photo", "SB1", "PW1", 30).await;
+    mock.set_media("SB1", vec![old_media(OLD_A, "SB1")]);
+    let checked = dry_run(&db, dir.path(), &mock, &token).await;
+    let result = super::approve(&mock, &token, &checked.orders[0], true).await;
+    assert!(result.unwrap_err().to_string().contains("2 ảnh"));
+    assert!(mock.completed_order_ids().is_empty());
+    mock.set_media("SB2", vec![old_media(OLD_B, "SB2")]);
+    let result = super::approve(&mock, &token, &checked.orders[0], true)
+        .await
+        .unwrap();
+    assert_eq!(result.state, ApprovalState::Confirmed);
+}
+
+#[tokio::test]
+async fn neon_does_not_count_old_qc_photos_toward_the_new_set() {
+    let (dir, db) = setup().await;
+    let (mock, token) = rejected().await;
+    neon_sku(&mock, false);
+    mock.set_media(
+        "SB1",
+        vec![old_media(OLD_A, "SB1"), old_media(OLD_B, "SB1")],
+    );
+    assigned(&db, dir.path(), "photo", "SB1", "PW1", 30).await;
+    assigned_video(&db, dir.path(), "video").await;
+    let result = super::upload_automatic_order(
+        &db,
+        &mock,
+        &token,
+        only_order(&db, dir.path()).await,
+        &["photo".into(), "video".into()],
+    )
+    .await
+    .unwrap();
+    assert!(result.uploaded.is_empty() && !result.reopened && result.removed.is_empty());
+    assert!(result.failed[0].reason.contains("2 ảnh"));
+    assert!(writes(&mock).is_empty());
 }

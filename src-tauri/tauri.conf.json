@@ -14,6 +14,7 @@
     "windows": [
       {
         "label": "main",
+        "visible": false,
         "title": "Industry Media Automation",
         "width": 1280,
         "height": 800,
@@ -59,6 +60,11 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico"
+      }
+    }
   }
 }

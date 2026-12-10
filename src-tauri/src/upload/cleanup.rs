@@ -142,6 +142,7 @@ pub async fn add_approval_retries(db: &SqlitePool, orders: &mut Vec<OrderPlan>) 
             to_remove: 0,
             remove: Vec::new(),
             retained: Vec::new(),
+            min_images: 1,
             stale: Vec::new(),
         });
     }
