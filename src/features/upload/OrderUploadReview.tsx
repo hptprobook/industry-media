@@ -1,12 +1,10 @@
+import { MediaGallery } from "../../components/MediaGallery";
 import { MediaPreview } from "../../components/MediaPreview";
-import { MetricGrid } from "../../components/MetricGrid";
 import { Notify } from "../../components/Notify";
-import { ProgressPanel } from "../../components/ProgressPanel";
 import {
   App,
   Button,
   Card,
-  Empty,
   Flex,
   Popconfirm,
   Tag,
@@ -17,7 +15,6 @@ import {
   useLibraryThumbnail,
   useResendApproval,
   useUploadCancel,
-  useUploadDryRun,
   useUploadOrder,
 } from "../../hooks/queries";
 import type {
@@ -35,101 +32,6 @@ const VERDICTS: Record<UploadVerdict, { label: string; color: string }> = {
   blocked: { label: "Bị chặn", color: "error" },
   done: { label: "Đã upload", color: "blue" },
 };
-
-export function UploadPage() {
-  const run = useUploadDryRun();
-  const upload = useUploadOrder();
-  const approval = useResendApproval();
-  const orders = run.data?.orders;
-  const files = orders?.flatMap((o) => o.files) ?? [];
-  const count = (verdict: UploadVerdict) =>
-    files.filter((f) => f.verdict === verdict).length;
-  const ready =
-    orders?.filter((o) => o.files.some((f) => f.verdict === "upload")).length ??
-    0;
-  return (
-    <Flex vertical gap={16}>
-      <Typography.Title level={3} style={{ margin: 0 }}>
-        Upload
-      </Typography.Title>
-
-      <div>
-        <Button
-          type="primary"
-          loading={run.isFetching}
-          disabled={upload.isPending || approval.isPending}
-          onClick={() => void run.refetch()}
-        >
-          Kiểm tra và dọn file đã upload
-        </Button>
-      </div>
-      {run.error && (
-        <QueryError error={run.error} title="Không chạy thử được" />
-      )}
-      <UploadResult upload={upload} approval={approval} />
-      {orders && orders.length === 0 && (
-        <Empty description="Không còn file được gán đơn đang chờ upload." />
-      )}
-      {run.isFetching && (
-        <ProgressPanel title="Kiểm tra đơn trên Industry" active />
-      )}
-      {(upload.isPending || approval.isPending) && (
-        <ProgressPanel
-          title={
-            upload.isPending ? "Đang upload media" : "Đang gửi Pending Approval"
-          }
-          active
-        />
-      )}
-      {upload.isPending && upload.variables && (
-        <CancelUpload key={upload.submittedAt} pwOrderId={upload.variables.pwOrderId} />
-      )}
-      {orders && files.length > 0 && (
-        <MetricGrid
-          items={[
-            { label: "Đơn sẵn sàng", value: ready, tone: "accent" },
-            { label: "File chờ upload", value: count("upload") },
-            {
-              label: "Cần xem lại",
-              value: count("review"),
-              tone: count("review") ? "warning" : "default",
-            },
-            {
-              label: "Bị chặn",
-              value: count("blocked"),
-              tone: count("blocked") ? "danger" : "default",
-            },
-          ]}
-        />
-      )}
-      {orders?.map((order) => (
-        <OrderCard
-          key={order.key}
-          order={order}
-          // While anything is uploading or being checked, nothing else can be sent.
-          busy={upload.isPending || approval.isPending || run.isFetching}
-          upload={
-            upload.variables?.pwOrderId === order.pwOrderId ? upload : undefined
-          }
-          approval={
-            approval.variables === order.pwOrderId ? approval : undefined
-          }
-          onApprove={(pwOrderId) => {
-            upload.reset();
-            approval.mutate(pwOrderId, { onSettled: () => void run.refetch() });
-          }}
-          onUpload={(pwOrderId, mediaIds) => {
-            approval.reset();
-            upload.mutate(
-              { pwOrderId, mediaIds },
-              { onSettled: () => void run.refetch() },
-            );
-          }}
-        />
-      ))}
-    </Flex>
-  );
-}
 
 /** Stops the rest of an order being sent; the file already on its way still finishes. */
 export function CancelUpload({ pwOrderId }: { pwOrderId: string }) {
@@ -228,6 +130,7 @@ export function OrderCard({
   const sent =
     order.files.length === 0 || order.files.some((f) => f.verdict === "done");
   return (
+    <MediaGallery title={`Media đơn ${code ?? "không mã"}`} items={order.files}>
     <Card
       size="small"
       title={
@@ -314,6 +217,7 @@ export function OrderCard({
         </Flex>
       </Flex>
     </Card>
+    </MediaGallery>
   );
 }
 
@@ -341,7 +245,7 @@ function FileTile({
         mediaId={file.mediaId}
         mimeType={file.mimeType}
         picture={picture}
-        label="video đã gán"
+        label={`${file.mimeType.startsWith("video/") ? "video" : "ảnh"} đã gán`}
         width={SIZE}
         height={SIZE}
       />

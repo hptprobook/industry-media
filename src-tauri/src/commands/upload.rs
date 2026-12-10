@@ -15,61 +15,12 @@ use crate::upload::{self, Approval, ApprovalState, DryRun, OrderMedia, OrderPlan
 pub(crate) static UPLOADING: Mutex<()> = Mutex::const_new(());
 
 #[tauri::command]
-pub async fn upload_dry_run(state: State<'_, AppState>) -> AppResult<DryRun> {
-    let _one = UPLOADING.lock().await;
-    cleanup(&state).await?;
-    let orders = upload::local(&state.db, &state.paths.media_original_dir).await?;
-    // Nothing assigned needs no Industry session.
-    if orders.is_empty() {
-        return Ok(DryRun { orders });
-    }
-    let mut run = with_token(&state, |client, token| async move {
-        upload::check_remote(&client, &token, orders).await
-    })
-    .await?;
-    for order in &run.orders {
-        if let Some(pw) = &order.pw_order_id {
-            let ids: Vec<_> = order
-                .files
-                .iter()
-                .filter(|f| f.verdict == upload::Verdict::Done)
-                .map(|f| f.media_id.clone())
-                .collect();
-            upload::cleanup::remember(&state.db, pw, order.internal_id(), &ids, None).await?;
-        }
-    }
-    cleanup(&state).await?;
-    let mut orders = Vec::new();
-    for mut order in run.orders.drain(..) {
-        let mut files = Vec::new();
-        for file in order.files {
-            if crate::telegram::library::file_of(&state.db, &file.media_id)
-                .await?
-                .is_some()
-            {
-                files.push(file);
-            }
-        }
-        order.files = files;
-        if !order.files.is_empty()
-            || match &order.pw_order_id {
-                Some(pw) => upload::cleanup::pending(&state.db, pw).await?,
-                None => false,
-            }
-        {
-            orders.push(order);
-        }
-    }
-    Ok(DryRun { orders })
-}
-
-#[tauri::command]
 pub async fn order_media(state: State<'_, AppState>, pw_order_id: String) -> AppResult<OrderMedia> {
     upload::order_media(&state.db, &pw_order_id).await
 }
 
-/// The dry run of one order. Unlike `upload_dry_run` it removes nothing; an order with nothing
-/// left to do gives an empty list.
+/// The dry run of one order. It removes nothing; an order with nothing left to do
+/// gives an empty list.
 #[tauri::command]
 pub async fn upload_check(state: State<'_, AppState>, pw_order_id: String) -> AppResult<DryRun> {
     let _one = UPLOADING.lock().await;

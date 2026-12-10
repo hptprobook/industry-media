@@ -1,5 +1,6 @@
 import { Image } from "antd";
 import { FileImageOutlined } from "@ant-design/icons";
+import { useMediaGallery } from "./MediaGallery";
 import { VideoThumb } from "./VideoThumb";
 
 /** Same preview, video controls and empty frame in matching, review and the library. */
@@ -20,6 +21,7 @@ export function MediaPreview({
   height: number;
   fit?: "cover" | "contain";
 }) {
+  const gallery = useMediaGallery();
   if (mimeType.startsWith("video/"))
     return (
       <VideoThumb
@@ -29,8 +31,13 @@ export function MediaPreview({
         label={label}
         width={width}
         height={height}
+        {...(gallery && { onOpen: () => gallery(mediaId) })}
       />
     );
+  if (gallery) return <button type="button" aria-label={`Xem ${label}`} onClick={() => gallery(mediaId)}
+    style={{ width, height, border: 0, padding: 0, borderRadius: 5, overflow: "hidden", background: "#f5f5f5", cursor: "zoom-in" }}>
+    {picture ? <img src={picture} alt={label} style={{ width: "100%", height: "100%", objectFit: fit }} /> : <FileImageOutlined />}
+  </button>;
   if (picture)
     return (
       <Image

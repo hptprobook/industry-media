@@ -1,3 +1,4 @@
+import { MediaGallery } from "../../components/MediaGallery";
 import { SupplementUpload } from "./SupplementUpload";
 import { useRef, useState } from "react";
 import {
@@ -9,7 +10,6 @@ import {
   Checkbox,
   Empty,
   Flex,
-  Image,
   Pagination,
   Select,
   Spin,
@@ -21,7 +21,7 @@ import { useUploadQueue } from "../upload/UploadQueue";
 import { toBackendError } from "../../services/backend";
 import dayjs from "dayjs";
 import { QueryError } from "../../components/QueryError";
-import { VideoThumb } from "../../components/VideoThumb";
+import { MediaPreview } from "../../components/MediaPreview";
 import {
   useAlbumAssign,
   useAlbums,
@@ -67,7 +67,7 @@ export function AlbumsPage() {
       {albums.data && total === 0 && (
         <Empty description="Chưa có ảnh hay video nào được tải." />
       )}
-      {albums.data?.items.map((album) => (
+      {albums.data?.items.filter((album) => album.files.length > 0).map((album) => (
         <AlbumCard key={album.key} album={album} orders={albums.data.orders} />
       ))}
       {total > PAGE_SIZE && (
@@ -190,6 +190,7 @@ function AlbumCard({
   }
 
   return (
+    <MediaGallery title={`Album ${album.chatTitle}`} items={album.files.map((file, index) => ({ ...file, label: `File ${index + 1}` }))}>
     <Card
       size="small"
       title={
@@ -320,6 +321,7 @@ function AlbumCard({
         </Flex>
       </Flex>
     </Card>
+    </MediaGallery>
   );
 }
 
@@ -349,26 +351,8 @@ function FileTile({
   return (
     <Flex vertical gap={8} style={{ width: SIZE + 16, padding: 8, borderRadius: 10,
       border: `1px solid ${checked ? "#0f766e" : "#e9edf1"}`, background: checked ? "#f0f8f6" : "#fff" }}>
-      {video ? (
-        <VideoThumb
-          mediaId={file.mediaId}
-          mimeType={file.mimeType}
-          picture={picture}
-          label={`video ${number}`}
-          width={SIZE}
-          height={SIZE}
-        />
-      ) : picture ? (
-        <Image
-          width={SIZE}
-          height={SIZE}
-          style={{ objectFit: "cover" }}
-          src={picture}
-          alt={`File ${number}`}
-        />
-      ) : (
-        <div style={{ width: SIZE, height: SIZE, background: "#f5f5f5" }} />
-      )}
+      <MediaPreview mediaId={file.mediaId} mimeType={file.mimeType} picture={picture}
+        label={`${video ? "video" : "ảnh"} ${number}`} width={SIZE} height={SIZE} />
       <Checkbox disabled={disabled} checked={checked} onChange={(e) => onCheck(e.target.checked)}>
         File {number}
         {video && " · video"}

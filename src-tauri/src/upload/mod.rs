@@ -119,12 +119,6 @@ pub struct OrderPlan {
     order_id: Option<String>,
 }
 
-impl OrderPlan {
-    pub(crate) fn internal_id(&self) -> Option<&str> {
-        self.order_id.as_deref()
-    }
-}
-
 #[derive(Default)]
 struct MediaKinds {
     image: bool,

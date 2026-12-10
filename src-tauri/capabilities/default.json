@@ -64,7 +64,6 @@
     "allow-supplement-upload",
     "allow-album-assign",
     "allow-album-unassign",
-    "allow-upload-dry-run",
     "allow-upload-order",
     "allow-upload-cancel",
     "allow-upload-check",

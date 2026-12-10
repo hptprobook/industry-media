@@ -83,13 +83,12 @@ không tính media cũ sẽ bị xóa. Thiếu một loại thì giữ cả đơ
 Trước Pending Approval, app đọc lại media thực tế trên Industry; video chưa upload ở local không được tính.
 Media trên Industry chưa rõ MIME type không được dùng làm bằng chứng đủ ảnh/video.
 
-Trang **Upload** gom các file đã gán theo **mã đơn**.
+Upload media trực tiếp từ từng đơn hoặc album.
 
-Không cần sang trang Album hay Upload: ở **So artwork**, sau khi chọn ảnh đúng, mỗi đơn hiện *Media của đơn* (bỏ được từng file), các file cùng nhóm Telegram chưa gán (thêm được vào đơn) và nút *Upload đơn này*. Bấm một lần là đơn vào **Hàng đợi upload** (góc dưới phải, hiện ở mọi trang), không mở hộp thoại và không hỏi lại; có thể sang đơn khác bấm tiếp. Các đơn chạy lần lượt: kiểm tra trên Industry rồi gửi. Đơn có file *Cần xem lại* hoặc *Bị chặn* thì chưa gửi gì, bấm *Xem* để mở hộp kiểm tra và quyết định. Đơn đang chờ thì *Hủy* được. Hàng đợi mất khi đóng app (file vẫn gán cho đơn).
+Ở **So artwork**, sau khi chọn ảnh đúng, mỗi đơn hiện *Media của đơn* (bỏ được từng file), các file cùng nhóm Telegram chưa gán (thêm được vào đơn) và nút *Upload đơn này*. Bấm một lần là đơn vào **Hàng đợi upload** (góc dưới phải, hiện ở mọi trang), không mở hộp thoại và không hỏi lại; có thể sang đơn khác bấm tiếp. Các đơn chạy lần lượt: kiểm tra trên Industry rồi gửi. Đơn có file *Cần xem lại* hoặc *Bị chặn* thì chưa gửi gì, bấm *Xem* để mở hộp kiểm tra và quyết định. Đơn đang chờ thì *Hủy* được. Hàng đợi mất khi đóng app (file vẫn gán cho đơn).
 
-1. *Kiểm tra và dọn file đã upload*: chỉ đọc Industry, đồng thời dọn bản local đã được xác nhận upload chính xác. File chỉ trùng dung lượng được giữ lại để xem xét.
-2. *Upload đơn này* (bấm tay, từng đơn; ở trang Upload có xác nhận, ở So artwork thì không): kiểm tra lại đơn, gửi từng file, rồi gọi `PUT /media/complete` như web để đơn sang **Pending Approval** trên CRM. Không hoàn tác được từ app.
-3. *Gửi lại Pending Approval*: dùng khi file đã vào nhưng CRM chưa xác nhận.
+1. *Upload đơn này* (bấm tay, từng đơn; từ đơn hoặc album): kiểm tra lại đơn, gửi từng file, rồi gọi `PUT /media/complete` như web để đơn sang **Pending Approval** trên CRM. Không hoàn tác được từ app.
+2. *Gửi lại Pending Approval*: dùng khi file đã vào nhưng CRM chưa xác nhận.
 
 - Industry bắt buộc mỗi file đi kèm một sản phẩm; app tự lấy sản phẩm đầu tiên của đơn đã đến `finish` trở đi. Đơn nhiều sản phẩm thì media nằm ở sản phẩm đó.
 - Không tự retry. Lỗi giữa chừng thì dừng các file còn lại và không chuyển Pending Approval. Mất phản hồi thì app hỏi lại Industry file đã lưu chưa.
@@ -97,7 +96,7 @@ Không cần sang trang Album hay Upload: ở **So artwork**, sau khi chọn ả
 - Bị chặn: không còn file, file rỗng / trên 128 MB / sai dung lượng / sai loại; thiếu quyền; không thấy đơn; đơn chưa đến `finish`; trùng nội dung trong cùng đơn.
 - Ngay khi Industry xác nhận nhận file, app xoá bản local, thumbnail và kết quả so ảnh. File upload lỗi hoặc chưa rõ kết quả được giữ lại. Khi hết file chờ của đơn, đơn rời danh sách so ảnh và không được kéo lại ở lượt đồng bộ sau.
 - Khi Industry xác nhận Pending Approval, app bấm 👍 vào bài trên Telegram (album: tin đầu tiên). Dọn file local không phụ thuộc like Telegram thành công hay không. Biên nhận upload/duyệt được giữ để xử lý lại khi cần.
-- Nếu Pending Approval chưa xác nhận, trang Upload giữ một mục gửi lại không có ảnh/video local. Nếu xoá file local lỗi, file đó vẫn hiện và được thử dọn lại ở lần kiểm tra sau.
+- Nếu Pending Approval chưa xác nhận, hộp thoại upload của đơn cho phép gửi lại sau khi ảnh/video local đã được dọn. Nếu xoá file local lỗi, file đó vẫn hiện và được thử dọn lại ở lần kiểm tra sau.
 - Album chỉ được 👍 khi mọi ảnh/video trong đó đã upload vào đơn được duyệt, hoặc đã bị bạn xóa trong app. File chưa tải được hoặc app chưa thấy cũng tính là còn chờ.
 - Không 👍 khi đơn chưa được xác nhận Pending Approval, chat không còn theo dõi, hoặc Telegram đang lỗi / FLOOD_WAIT. Lỗi like không làm hỏng upload; *Gửi lại Pending Approval* sẽ thử like lại.
 - Có chế độ tự động theo đợt bên dưới; mặc định tắt.

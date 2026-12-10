@@ -344,24 +344,6 @@ export function refreshAfterUpload(qc: QueryClient) {
   );
 }
 
-/** Checks Industry on request and cleans local copies confirmed as already uploaded. */
-export function useUploadDryRun() {
-  const qc = useQueryClient();
-  return useQuery({
-    queryKey: ["upload", "dryRun"],
-    queryFn: async () => {
-      try {
-        return await backend.uploadDryRun();
-      } finally {
-        await refreshAfterUpload(qc);
-      }
-    },
-    enabled: false,
-    retry: false,
-    gcTime: 0,
-  });
-}
-
 export const useOrderMedia = (pwOrderId: string) =>
   useQuery({ queryKey: ["orderMedia", pwOrderId], queryFn: () => backend.orderMedia(pwOrderId) });
 

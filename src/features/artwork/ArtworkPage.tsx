@@ -1,3 +1,4 @@
+import { MediaGallery } from "../../components/MediaGallery";
 import { useRef, useState } from "react";
 import {
   Button,
@@ -189,9 +190,9 @@ function OrderCard({
               Đơn chưa có artwork đọc được
             </Typography.Text>
           )}
-          {artwork.map((src, i) => (
-            <Image key={i} src={src} alt={`Artwork ${code} ${i + 1}`} />
-          ))}
+          <Image.PreviewGroup>
+            {artwork.map((src, i) => <Image key={i} src={src} alt={`Artwork ${code} ${i + 1}`} />)}
+          </Image.PreviewGroup>
         </Flex>
         <Flex vertical gap={8} className="artwork-candidates">
           <Flex gap={12} align="center">
@@ -234,6 +235,7 @@ function OrderCard({
               </Button>
             </Flex>
           )}
+          <MediaGallery title={`Media gợi ý đơn ${code}`} items={photos.map((photo) => ({ ...photo, label: `${photo.mimeType.startsWith("video/") ? "Video" : "Ảnh"} đơn ${code}` }))}>
           <Flex gap={12} wrap>
             {photos.map((photo) => (
               <PhotoTile
@@ -263,6 +265,7 @@ function OrderCard({
               />
             ))}
           </Flex>
+          </MediaGallery>
         </Flex>
       </div>
       {code && <OrderMedia subBarcode={order.subBarcode} pwOrderId={code} />}

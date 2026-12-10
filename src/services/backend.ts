@@ -108,7 +108,6 @@ export const backend = {
   albumList: (limit: number, offset: number) => call<AlbumPage>("album_list", { limit, offset }),
   albumAssign: (subBarcode: string, mediaIds: string[]) => call<null>("album_assign", { subBarcode, mediaIds }),
   albumUnassign: (mediaIds: string[]) => call<null>("album_unassign", { mediaIds }),
-  uploadDryRun: () => call<UploadDryRun>("upload_dry_run"),
   uploadCheck: (pwOrderId: string) => call<UploadDryRun>("upload_check", { pwOrderId }),
   orderMedia: (pwOrderId: string) => call<OrderMedia>("order_media", { pwOrderId }),
   resendApproval: (pwOrderId: string) => call<UploadApproval>("resend_approval", { pwOrderId }),

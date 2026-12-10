@@ -1,3 +1,4 @@
+import { MediaGallery } from "../../components/MediaGallery";
 import { useRef, useState } from "react";
 import {
   App,
@@ -189,6 +190,17 @@ export function LibraryPage() {
       {library.data && total === 0 && (
         <Empty description="Chưa có ảnh/video nào" />
       )}
+      <MediaGallery title="Thư viện" items={items.map((item) => ({ mediaId: item.id, mimeType: item.mimeType, label: item.caption || item.chatTitle }))}
+        loadItems={async () => {
+          const first = await backend.libraryList({ kind, limit: 96, offset: 0 });
+          const all = [...first.items];
+          for (let offset = 96; offset < first.total; offset += 96) {
+            const next = await backend.libraryList({ kind, limit: 96, offset });
+            all.push(...next.items);
+            if (next.items.length === 0) break;
+          }
+          return all.map((item) => ({ mediaId: item.id, mimeType: item.mimeType, label: item.caption || item.chatTitle }));
+        }}>
       <div
         style={{
           display: "grid",
@@ -206,6 +218,7 @@ export function LibraryPage() {
           />
         ))}
       </div>
+      </MediaGallery>
       {total > 0 && (
         <Pagination
           align="end"

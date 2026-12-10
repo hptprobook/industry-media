@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
-import { Flex, Modal, Spin } from "antd";
-import { Notify } from "./Notify";
+import { Alert, Flex, Modal, Spin } from "antd";
 import { PlayCircleFilled } from "@ant-design/icons";
 import { backend, toBackendError } from "../services/backend";
 
@@ -13,6 +12,7 @@ interface Props {
   label: string;
   width: number | string;
   height: number;
+  onOpen?: () => void;
 }
 
 /** A video's still frame with a play button over it, so it is told apart from a photo; opens the player. */
@@ -23,6 +23,7 @@ export function VideoThumb({
   label,
   width,
   height,
+  onOpen,
 }: Props) {
   const [open, setOpen] = useState(false);
   return (
@@ -30,7 +31,7 @@ export function VideoThumb({
       <button
         type="button"
         aria-label={`Phát ${label}`}
-        onClick={() => setOpen(true)}
+        onClick={() => onOpen ? onOpen() : setOpen(true)}
         style={{
           position: "relative",
           width,
@@ -61,7 +62,7 @@ export function VideoThumb({
           }}
         />
       </button>
-      <Modal
+      {!onOpen && <Modal
         open={open}
         onCancel={() => setOpen(false)}
         footer={null}
@@ -69,14 +70,14 @@ export function VideoThumb({
         title={label}
         width={960}
       >
-        <Player mediaId={mediaId} mimeType={mimeType} />
-      </Modal>
+        <VideoPlayer key={mediaId} mediaId={mediaId} mimeType={mimeType} label={label} />
+      </Modal>}
     </>
   );
 }
 
 /** Loads the file only while the player is open, and frees it when closed. */
-function Player({ mediaId, mimeType }: { mediaId: string; mimeType: string }) {
+export function VideoPlayer({ mediaId, mimeType, label }: { mediaId: string; mimeType: string; label: string }) {
   const [url, setUrl] = useState<string>();
   const [failed, setFailed] = useState<string>();
   useEffect(() => {
@@ -98,7 +99,7 @@ function Player({ mediaId, mimeType }: { mediaId: string; mimeType: string }) {
 
   if (failed)
     return (
-      <Notify type="error" title="Không mở được video" description={failed} />
+      <Alert type="error" title="Không mở được video" description={failed} />
     );
   if (!url) {
     return (
@@ -110,6 +111,7 @@ function Player({ mediaId, mimeType }: { mediaId: string; mimeType: string }) {
   return (
     <video
       src={url}
+      aria-label={label}
       controls
       autoPlay
       style={{ width: "100%", maxHeight: "80vh", background: "#000" }}

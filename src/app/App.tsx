@@ -3,7 +3,6 @@ import { Badge, Button, Drawer, Layout, Menu, Skeleton, Tooltip } from "antd";
 import {
   AppstoreOutlined,
   InboxOutlined,
-  CloudUploadOutlined,
   DashboardOutlined,
   FileSearchOutlined,
   FolderOpenOutlined,
@@ -39,11 +38,6 @@ const PAGES = {
   albums: lazy(() =>
     import("../features/albums/AlbumsPage").then((m) => ({
       default: m.AlbumsPage,
-    })),
-  ),
-  upload: lazy(() =>
-    import("../features/upload/UploadPage").then((m) => ({
-      default: m.UploadPage,
     })),
   ),
   jobs: lazy(() =>
@@ -114,7 +108,6 @@ export function App() {
                 children: [
                   item("artwork", <PictureOutlined />),
                   item("packaging", <InboxOutlined />),
-                  item("upload", <CloudUploadOutlined />),
                   item("library", <FolderOpenOutlined />),
                   item("albums", <AppstoreOutlined />),
                 ],

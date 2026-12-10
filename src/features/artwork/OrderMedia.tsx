@@ -1,3 +1,4 @@
+import { MediaGallery } from "../../components/MediaGallery";
 import { Button, Flex, Typography } from "antd";
 import { UploadOutlined } from "@ant-design/icons";
 import { QueryError } from "../../components/QueryError";
@@ -31,6 +32,7 @@ export function OrderMedia({
   const add = (files: MediaRef[]) =>
     assign.mutate({ subBarcode, mediaIds: files.map((f) => f.mediaId) });
   return (
+    <MediaGallery title={`Media đơn ${pwOrderId}`} items={[...assigned, ...siblings]}>
     <Flex vertical gap={12} className="order-media-strip">
       {assign.error && (
         <QueryError error={assign.error} title="Không lưu được" />
@@ -93,6 +95,7 @@ export function OrderMedia({
         </>
       )}
     </Flex>
+    </MediaGallery>
   );
 }
 
@@ -114,7 +117,7 @@ function Thumb({
         mediaId={file.mediaId}
         mimeType={file.mimeType}
         picture={picture}
-        label="video của đơn"
+        label={`${file.mimeType.startsWith("video/") ? "video" : "ảnh"} của đơn`}
         width={SIZE}
         height={SIZE}
       />

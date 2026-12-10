@@ -6,7 +6,7 @@ import {
   useUploadCheck,
   useUploadOrder,
 } from "../../hooks/queries";
-import { CancelUpload, OrderCard, UploadResult } from "./UploadPage";
+import { CancelUpload, OrderCard, UploadResult } from "./OrderUploadReview";
 
 /** Checks one order on Industry, then uploads it on the user's click. */
 export function OrderUploadModal({

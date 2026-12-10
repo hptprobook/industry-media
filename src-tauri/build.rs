@@ -55,7 +55,6 @@ const COMMANDS: &[&str] = &[
     "supplement_upload",
     "album_assign",
     "album_unassign",
-    "upload_dry_run",
     "upload_order",
     "upload_cancel",
     "upload_check",

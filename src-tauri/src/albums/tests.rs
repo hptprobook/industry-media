@@ -101,3 +101,31 @@ async fn albums_follow_telegram_and_orders_are_given_per_file() {
         .flat_map(|a| &a.files)
         .all(|f| f.assigned.is_none()));
 }
+
+#[tokio::test]
+async fn empty_sessions_are_hidden_before_counting_and_pagination() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::database::open(&dir.path().join("t.sqlite")).await.unwrap();
+    sqlx::query("INSERT INTO telegram_chats (account_id, chat_id, kind, title) VALUES (1, 2, 'group', 'Media')")
+        .execute(&db).await.unwrap();
+    media(&db, "visible", 1, Some(100), "completed").await;
+    media(&db, "mixed-error", 2, Some(100), "failed").await;
+    media(&db, "second", 3, None, "completed").await;
+    media(&db, "empty-error", 4, Some(200), "failed").await;
+    media(&db, "empty-pending", 5, Some(200), "pending").await;
+    media(&db, "empty-alone", 6, None, "failed").await;
+    let (page, total) = list(&db, 1, 0).await.unwrap();
+    assert_eq!(total, 2);
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].files[0].media_id, "second");
+    let (page, total) = list(&db, 1, 1).await.unwrap();
+    assert_eq!(total, 2);
+    assert_eq!(page[0].files[0].media_id, "visible");
+    assert_eq!(page[0].failed, 1);
+    assert!(list(&db, 1, 2).await.unwrap().0.is_empty());
+    sqlx::query("UPDATE telegram_media SET download_status='skipped' WHERE download_status='completed'")
+        .execute(&db).await.unwrap();
+    let (page, total) = list(&db, 10, 0).await.unwrap();
+    assert_eq!(total, 0);
+    assert!(page.is_empty());
+}

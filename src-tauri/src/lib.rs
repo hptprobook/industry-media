@@ -101,7 +101,6 @@ pub fn run() {
             commands::supplement_upload,
             commands::album_assign,
             commands::album_unassign,
-            commands::upload_dry_run,
             commands::upload_order,
             commands::upload_cancel,
             commands::upload_check,

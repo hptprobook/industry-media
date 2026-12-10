@@ -1,3 +1,4 @@
+import { MediaGallery } from "../../components/MediaGallery";
 import { useState } from "react";
 import { Button, Card, Checkbox, Empty, Flex, Input, Pagination, Segmented, Switch, Tag, Tooltip, Typography } from "antd";
 import { EyeInvisibleOutlined, ReloadOutlined, SettingOutlined, UndoOutlined, UploadOutlined } from "@ant-design/icons";
@@ -61,13 +62,13 @@ export function PackagingPage() {
 /** Photos being uploaded by hand. Cancelling one moves it to "Đã bỏ qua". */
 function ManualQueue({ items }: { items: PackagingQueued[] }) {
   const cancel = usePackagingSetIgnored();
-  return <Card size="small" title={`Đang upload thủ công (${items.length})`} role="region" aria-label="Đang upload thủ công">
+  return <MediaGallery title="Ảnh chờ upload" items={items.map((item) => ({ mediaId: item.mediaId, mimeType: "image/jpeg" }))}><Card size="small" title={`Đang upload thủ công (${items.length})`} role="region" aria-label="Đang upload thủ công">
     <Flex vertical gap={8}>
       {items.map((item) => <QueuedPhoto key={item.mediaId} item={item} disabled={cancel.isPending}
         onCancel={() => cancel.mutate({ albumKey: item.albumKey, mediaIds: [item.mediaId], ignored: true })} />)}
       {cancel.error && <QueryError error={cancel.error} title="Không huỷ được" />}
     </Flex>
-  </Card>;
+  </Card></MediaGallery>;
 }
 
 function QueuedPhoto({ item, disabled, onCancel }: { item: PackagingQueued; disabled: boolean; onCancel: () => void }) {
@@ -101,7 +102,7 @@ function AlbumCard({ album, queue, onChanged }: { album: PackagingAlbum; queue: 
     if (checked) next.add(id); else next.delete(id);
     setSelected(next);
   };
-  return <Card size="small" title={<Flex gap={8} align="center" wrap><span>{album.chatTitle}</span><Typography.Text type="secondary">{album.messageDate}</Typography.Text>{!album.monitored && <Tag>Group đã dừng theo dõi</Tag>}</Flex>}>
+  return <MediaGallery title={`Album đóng gói ${album.chatTitle}`} items={album.photos}><Card size="small" title={<Flex gap={8} align="center" wrap><span>{album.chatTitle}</span><Typography.Text type="secondary">{album.messageDate}</Typography.Text>{!album.monitored && <Tag>Group đã dừng theo dõi</Tag>}</Flex>}>
     <Flex vertical gap={12}>
       <Flex gap={12} wrap>{album.photos.map((photo) => <Photo key={photo.mediaId} photo={photo}
         checked={ids.includes(photo.mediaId)} disabled={working || !eligible.includes(photo)}
@@ -120,7 +121,7 @@ function AlbumCard({ album, queue, onChanged }: { album: PackagingAlbum; queue: 
       {upload.data && <Notify type={upload.data.failed.length ? "warning" : "success"} title={`Đã upload ${upload.data.uploaded.length} ảnh`}
         description={upload.data.failed.map(([, reason]) => reason).join("; ")} eventKey={upload.submittedAt} />}
     </Flex>
-  </Card>;
+  </Card></MediaGallery>;
 }
 
 function Photo({ photo, checked, disabled, actionDisabled, onIgnore, onChange }: { photo: PackagingPhoto; checked: boolean; disabled: boolean; actionDisabled: boolean; onIgnore: () => void; onChange: (checked: boolean) => void }) {

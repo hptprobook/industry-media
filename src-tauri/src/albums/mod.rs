@@ -121,6 +121,9 @@ pub async fn list(db: &SqlitePool, limit: u32, offset: u32) -> AppResult<(Vec<Al
         });
         albums[at].push(row);
     }
+    // Hide sessions without viewable files before pagination and counting. Keep pending/failed
+    // rows inside nonempty albums so their download status remains visible.
+    albums.retain(|rows| rows.iter().any(|row| row.download_status == "completed"));
     let total = albums.len();
     let mut page: Vec<Vec<Row>> = albums
         .into_iter()
