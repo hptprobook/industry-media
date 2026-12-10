@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient } from "@tanstack/react-query";
 import { AppProviders } from "../../app/AppProviders";
-const mocks = vi.hoisted(() => ({ getConfig: vi.fn(), updateConfig: vi.fn(), packagingList: vi.fn(), packagingScan: vi.fn(), packagingUpload: vi.fn(), packagingSetIgnored: vi.fn(), telegramMonitorStatus: vi.fn(), libraryThumbnail: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getConfig: vi.fn(), updateConfig: vi.fn(), packagingList: vi.fn(), packagingScan: vi.fn(), packagingSetStep: vi.fn(), packagingUpload: vi.fn(), packagingSetIgnored: vi.fn(), telegramMonitorStatus: vi.fn(), libraryThumbnail: vi.fn() }));
 vi.mock("../../services/backend", async (orig) => ({ ...await orig<typeof import("../../services/backend")>(), backend: mocks }));
 import { PackagingPage } from "./PackagingPage";
 function show() { render(<AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><PackagingPage /></AppProviders>); }
@@ -15,15 +15,26 @@ describe("PackagingPage", () => {
     mocks.updateConfig.mockResolvedValue({ packagingAutoUploadEnabled: true, dryRun: false });
     mocks.telegramMonitorStatus.mockResolvedValue({ chats: [{ chatId: "2", workflow: "packaging" }] });
     mocks.libraryThumbnail.mockResolvedValue(null);
-    mocks.packagingList.mockResolvedValue({ status: { running: false, phase: "done", total: 1, scanned: 1, ready: 0, uploaded: 0, failed: 0, held: 1, message: null },
+    mocks.packagingSetStep.mockResolvedValue(null);
+    mocks.packagingList.mockResolvedValue({ downloading: true, scanning: false, counts: { toDownload: 3, toScan: 1, toUpload: 0 }, status: { running: false, phase: "done", total: 1, scanned: 1, ready: 0, uploaded: 0, failed: 0, held: 1, message: null },
       albums: { total: 1, items: [{ key: "1:2:g77", chatTitle: "Packing", messageDate: "2026-12-09", monitored: true,
         photos: [{ mediaId: "one", mimeType: "image/jpeg", downloadStatus: "completed", state: "review", ignored: false, detectedCode: null, manualCode: null, reason: "Không thấy nhãn OrderID rõ ràng" }] }] } });
   });
-  it("enables the independent photo-only switch without uploading from a card", async () => {
+  it("stops downloading and starts scanning independently", async () => {
     const user = userEvent.setup(); show();
-    const toggle = await screen.findByRole("switch", { name: "Tự động upload ảnh đóng gói" });
-    await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
-    await user.click(toggle);
+    await user.click(await screen.findByRole("button", { name: "Dừng tải ảnh" }));
+    await waitFor(() => expect(mocks.packagingSetStep).toHaveBeenCalledWith("download", false));
+    const scan = screen.getByRole("button", { name: "Bắt đầu quét mã" });
+    await waitFor(() => expect(scan.hasAttribute("disabled")).toBe(false));
+    await user.click(scan);
+    await waitFor(() => expect(mocks.packagingSetStep).toHaveBeenCalledWith("scan", true));
+    expect(mocks.updateConfig).not.toHaveBeenCalled();
+  });
+  it("starts uploading without uploading from a card", async () => {
+    const user = userEvent.setup(); show();
+    const start = await screen.findByRole("button", { name: "Bắt đầu upload" });
+    await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+    await user.click(start);
     await waitFor(() => expect(mocks.updateConfig).toHaveBeenCalledWith({ packagingAutoUploadEnabled: true, dryRun: false }));
     expect(mocks.packagingUpload).not.toHaveBeenCalled();
   });

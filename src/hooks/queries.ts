@@ -6,6 +6,7 @@ import type {
   SupplementOutcome,
   PackagingManualInput,
   PackagingIgnoreInput,
+  PackagingStep,
   IndustryLoginInput,
   PendingMediaQuery,
   TelegramCredentialsInput,
@@ -405,10 +406,12 @@ export const useLibrary = (query: LibraryQuery) =>
   });
 
 /** A downloaded file never changes, so its preview is asked for once. */
-export const useLibraryThumbnail = (mediaId: string) =>
+/** `downloaded` keeps a photo that is still on its way from being remembered as having no picture. */
+export const useLibraryThumbnail = (mediaId: string, downloaded = true) =>
   useQuery({
     queryKey: ["library", "thumbnail", mediaId],
     queryFn: () => backend.libraryThumbnail(mediaId),
+    enabled: downloaded,
     staleTime: Infinity,
   });
 
@@ -467,6 +470,12 @@ export function usePackagingScan() {
   const qc = useQueryClient();
   return useMutation({ mutationFn: () => backend.packagingScan(true),
     onSettled: () => { void qc.invalidateQueries({ queryKey: ["packaging"] }); void qc.invalidateQueries({ queryKey: ["jobs"] }); },
+  });
+}
+export function usePackagingSetStep() {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: ({ step, running }: { step: PackagingStep; running: boolean }) => backend.packagingSetStep(step, running),
+    onSettled: () => Promise.all(["packaging", "jobs", "audit"].map((key) => qc.invalidateQueries({ queryKey: [key] }))),
   });
 }
 export function usePackagingUpload() {

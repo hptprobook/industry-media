@@ -1,4 +1,5 @@
 use crate::core::{AppError, AppResult, AppState};
+use crate::jobs::Category;
 use crate::packaging::{self, store};
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -16,6 +17,9 @@ pub struct Overview {
     pub status: packaging::Status,
     pub albums: store::Page,
     pub queue: Vec<packaging::Queued>,
+    pub downloading: bool,
+    pub scanning: bool,
+    pub counts: store::Counts,
 }
 #[tauri::command]
 pub async fn packaging_list(
@@ -32,7 +36,43 @@ pub async fn packaging_list(
         status: packaging::status(),
         albums: store::albums(&state.db, account, &filter, limit, offset).await?,
         queue: packaging::queue(),
+        downloading: !store::stopped(&state.db, store::Step::Download).await?,
+        scanning: !store::stopped(&state.db, store::Step::Scan).await?,
+        counts: store::counts(&state.db, account).await?,
     })
+}
+
+/// Starts or stops downloading or scanning packaging photos.
+#[tauri::command]
+pub async fn packaging_set_step(
+    state: State<'_, AppState>,
+    step: store::Step,
+    running: bool,
+) -> AppResult<()> {
+    store::set_stopped(&state.db, step, !running).await?;
+    if running {
+        match step {
+            store::Step::Download => {
+                state
+                    .jobs
+                    .reschedule(Category::Download, store::DOWNLOAD_STOPPED)
+                    .await?;
+            }
+            store::Step::Scan => {
+                packaging::request(&state.db).await?;
+            }
+        }
+        state.jobs.wake();
+    }
+    crate::audit::record(
+        &state.db,
+        crate::audit::Actor::User,
+        "packaging.set_step",
+        None,
+        Some(&serde_json::json!({"step":step,"running":running})),
+    )
+    .await?;
+    Ok(())
 }
 #[tauri::command]
 pub async fn packaging_scan(state: State<'_, AppState>, rescan: bool) -> AppResult<bool> {
@@ -50,6 +90,9 @@ pub async fn packaging_scan(state: State<'_, AppState>, rescan: bool) -> AppResu
         .bind(account)
         .execute(&state.db)
         .await?;
+    }
+    if rescan {
+        store::set_stopped(&state.db, store::Step::Scan, false).await?;
     }
     let queued = packaging::request(&state.db).await?;
     state.jobs.wake();

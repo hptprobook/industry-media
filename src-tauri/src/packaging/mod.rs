@@ -226,16 +226,10 @@ fn by_album(photos: Vec<store::Photo>) -> Vec<Vec<store::Photo>> {
     albums
 }
 
-/// Reading is the first half of an automatic pass and uploading the second.
-fn report(progress: &Progress, automatic: bool) {
+/// Photos read plus photos sent, out of everything this pass has to do.
+fn report(progress: &Progress) {
     let s = status();
-    let total = s.total.max(1);
-    let done = if automatic {
-        let settled = s.uploaded + s.failed + s.scanned.saturating_sub(s.ready);
-        (s.scanned + settled) * 50 / total
-    } else {
-        s.scanned * 100 / total
-    };
+    let done = (s.scanned + s.uploaded + s.failed) * 100 / (s.total + s.ready).max(1);
     progress.set(done.min(100) as u8);
 }
 
@@ -248,20 +242,20 @@ async fn same_account(state: &AppState, account: i64) -> bool {
 }
 
 /// Reads album by album and hands each one over as soon as its last photo is read.
+/// While scanning is stopped, photos read earlier still go to the uploader.
 async fn scan_albums(
     state: &AppState,
     progress: &Progress,
-    automatic: bool,
     albums: Vec<Vec<store::Photo>>,
     uploads: tokio::sync::mpsc::UnboundedSender<Vec<store::Photo>>,
 ) -> AppResult<()> {
     for album in albums {
         let mut ready = Vec::new();
         for photo in album {
-            if automatic && !enabled(state).await {
-                return Ok(());
-            }
             if photo.scan_version.as_deref() != Some(order_id::VERSION) {
+                if store::stopped(&state.db, store::Step::Scan).await? {
+                    continue;
+                }
                 match scan_one(state, &photo).await {
                     Ok(result) => store::scan_result(&state.db, &photo.media_id, result).await?,
                     Err(error) => {
@@ -270,28 +264,28 @@ async fn scan_albums(
                     }
                 }
             }
-            if automatic {
-                if store::code_to_send(&state.db, &photo.media_id)
-                    .await?
-                    .is_none()
-                {
-                    update(|s| s.held += 1);
-                } else if photo.last_attempt_ms <= jobs::now_ms() - 60_000 {
-                    update(|s| s.ready += 1);
-                    ready.push(photo);
-                }
+            if store::code_to_send(&state.db, &photo.media_id)
+                .await?
+                .is_none()
+            {
+                update(|s| s.held += 1);
+            } else if enabled(state).await && photo.last_attempt_ms <= jobs::now_ms() - 60_000 {
+                update(|s| s.ready += 1);
+                ready.push(photo);
             }
             update(|s| s.scanned += 1);
-            report(progress, automatic);
+            report(progress);
         }
         if !ready.is_empty() {
             // The uploader only goes away when it stopped; reading the rest is still useful.
             let _ = uploads.send(ready);
         }
     }
-    if automatic {
-        update(|s| s.phase = "uploading".into());
-    }
+    update(|s| {
+        if s.ready > 0 {
+            s.phase = "uploading".into();
+        }
+    });
     Ok(())
 }
 
@@ -304,8 +298,12 @@ async fn upload_albums(
     let mut connected = None;
     while let Some(album) = albums.recv().await {
         for photo in album {
-            if !enabled(state).await || !same_account(state, account).await {
+            if !same_account(state, account).await {
                 return Ok(());
+            }
+            // Stopped by the user: leave it for a later pass.
+            if !enabled(state).await {
+                continue;
             }
             if connected.is_none() {
                 connected = Some(connection(state).await?);
@@ -315,7 +313,7 @@ async fn upload_albums(
             };
             let _upload = crate::commands::upload::UPLOADING.lock().await;
             if !enabled(state).await || !same_account(state, account).await {
-                return Ok(());
+                continue;
             }
             let _sending = {
                 let _claim = CLAIM.lock().await;
@@ -354,7 +352,7 @@ async fn upload_albums(
                     });
                 }
             }
-            report(progress, true);
+            report(progress);
         }
     }
     Ok(())
@@ -370,23 +368,12 @@ async fn pass(state: &AppState, progress: &Progress) -> AppResult<Outcome> {
         }
     });
     let _guard = Guard;
-    let automatic = enabled(state).await;
     let account = state
         .telegram
         .active()
         .await
         .map(|(id, _)| id)
         .ok_or_else(|| AppError::Validation("Chưa đăng nhập Telegram".into()))?;
-    if store::busy(&state.db, account).await? {
-        update(|s| {
-            s.phase = "waiting".into();
-            s.message = Some("Chờ tải xong ảnh trong group đóng gói".into());
-        });
-        return Ok(Outcome::Defer {
-            reason: "PACKAGING_DOWNLOAD_PENDING".into(),
-            delay: Duration::from_secs(5),
-        });
-    }
     let photos = store::pending(&state.db, account).await?;
     let snapshot: std::collections::BTreeSet<_> =
         photos.iter().map(|p| p.media_id.clone()).collect();
@@ -394,18 +381,17 @@ async fn pass(state: &AppState, progress: &Progress) -> AppResult<Outcome> {
     // Reading and uploading run side by side: an album is sent while the next one is read.
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     let (read, sent) = tokio::join!(
-        scan_albums(state, progress, automatic, by_album(photos), sender),
+        scan_albums(state, progress, by_album(photos), sender),
         upload_albums(state, progress, account, receiver),
     );
     read?;
     sent?;
-    if automatic && !enabled(state).await {
-        return Ok(Outcome::Done);
-    }
     let pending = store::pending(&state.db, account).await?;
-    if store::busy(&state.db, account).await?
-        || pending.iter().any(|p| !snapshot.contains(&p.media_id))
-    {
+    let scanning = !store::stopped(&state.db, store::Step::Scan).await?;
+    let downloading = !store::stopped(&state.db, store::Step::Download).await?;
+    let more = (downloading && store::busy(&state.db, account).await?)
+        || pending.iter().any(|p| !snapshot.contains(&p.media_id));
+    if more && (scanning || enabled(state).await) {
         update(|s| s.phase = "waiting".into());
         return Ok(Outcome::Defer {
             reason: "PACKAGING_NEW_PHOTOS".into(),
@@ -413,11 +399,26 @@ async fn pass(state: &AppState, progress: &Progress) -> AppResult<Outcome> {
         });
     }
     update(|s| {
-        s.phase = "done".into();
+        s.phase = if scanning { "done" } else { "stopped" }.into();
         s.held = pending.len();
     });
     progress.set(100);
     Ok(Outcome::Done)
+}
+
+impl Handler {
+    async fn has_photos_to_scan(&self) -> bool {
+        let Some(state) = self.app.try_state::<AppState>() else {
+            return false;
+        };
+        let Some((account, _)) = state.telegram.active().await else {
+            return false;
+        };
+        matches!(store::stopped(&self.db, store::Step::Scan).await, Ok(false))
+            && store::counts(&self.db, account)
+                .await
+                .is_ok_and(|c| c.to_scan > 0)
+    }
 }
 
 #[async_trait]
@@ -444,9 +445,9 @@ impl JobHandler for Handler {
         if let Some(state) = self.app.try_state::<AppState>() {
             cleanup(&state).await;
         }
-        if crate::config::store::load_or_init(&self.config_file)
-            .is_ok_and(|c| c.packaging_auto_upload_enabled && !c.dry_run)
-        {
+        let uploading = crate::config::store::load_or_init(&self.config_file)
+            .is_ok_and(|c| c.packaging_auto_upload_enabled && !c.dry_run);
+        if uploading || self.has_photos_to_scan().await {
             if let Err(e) = request(&self.db).await {
                 tracing::warn!(code = e.code(), "cannot schedule packaging scan");
             }

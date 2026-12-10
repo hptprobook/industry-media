@@ -176,6 +176,71 @@ pub async fn hold(db: &SqlitePool, id: &str, reason: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// A step the user can stop on its own. Uploading is the `packaging_auto_upload_enabled` setting.
+#[derive(Debug, Clone, Copy, serde::Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Step {
+    Download,
+    Scan,
+}
+impl Step {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Download => "packaging:download",
+            Self::Scan => "packaging:scan",
+        }
+    }
+}
+
+/// Why a packaging download waits while the user has downloading stopped.
+pub const DOWNLOAD_STOPPED: &str = "PACKAGING_DOWNLOAD_STOPPED";
+
+/// Kept with the job pauses so a stopped step stays stopped after a restart.
+pub async fn stopped(db: &SqlitePool, step: Step) -> AppResult<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM job_pauses WHERE category=?)")
+            .bind(step.key())
+            .fetch_one(db)
+            .await?,
+    )
+}
+
+pub async fn set_stopped(db: &SqlitePool, step: Step, stopped: bool) -> AppResult<()> {
+    let sql = if stopped {
+        "INSERT INTO job_pauses (category) VALUES (?) ON CONFLICT DO NOTHING"
+    } else {
+        "DELETE FROM job_pauses WHERE category=?"
+    };
+    sqlx::query(sql).bind(step.key()).execute(db).await?;
+    Ok(())
+}
+
+/// Photos of the monitored packaging groups still waiting at each step.
+#[derive(Debug, Default, PartialEq, sqlx::FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Counts {
+    pub to_download: i64,
+    pub to_scan: i64,
+    pub to_upload: i64,
+}
+
+pub async fn counts(db: &SqlitePool, account: i64) -> AppResult<Counts> {
+    Ok(sqlx::query_as(
+        "SELECT
+           COALESCE(SUM(m.download_status IN ('pending','downloading')),0) AS to_download,
+           COALESCE(SUM(m.download_status='completed' AND p.scan_version IS NOT ?1),0) AS to_scan,
+           COALESCE(SUM(m.download_status='completed' AND COALESCE(p.manual_code,p.detected_code) IS NOT NULL),0) AS to_upload
+         FROM telegram_media m JOIN telegram_chats c ON c.account_id=m.account_id AND c.chat_id=m.chat_id
+         LEFT JOIN packaging_results p ON p.media_id=m.id
+         WHERE m.account_id=?2 AND c.workflow='packaging' AND c.monitored=1 AND m.mime_type LIKE 'image/%'
+           AND COALESCE(p.ignored,0)=0 AND COALESCE(p.state,'pending')<>'uploaded'",
+    )
+    .bind(super::order_id::VERSION)
+    .bind(account)
+    .fetch_one(db)
+    .await?)
+}
+
 pub async fn busy(db: &SqlitePool, account: i64) -> AppResult<bool> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM telegram_chats WHERE account_id=?1
         AND monitored=1 AND workflow='packaging' AND backfill_remaining>0)

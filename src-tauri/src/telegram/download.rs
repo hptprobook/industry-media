@@ -15,6 +15,7 @@ use super::media_policy::{extension_for, relative_path, signature_matches, SIGNA
 use super::monitor::MediaMonitor;
 use super::store::{self, DownloadTarget, DownloadUpdate, MAX_ATTEMPTS};
 use crate::jobs::{Category, Gate, Job, JobHandler, NewJob, Outcome, Progress};
+use crate::packaging::store as packaging;
 
 const NOT_LOGGED_IN: Duration = Duration::from_secs(30);
 const QUOTA_RETRY: Duration = Duration::from_secs(60);
@@ -131,6 +132,17 @@ impl DownloadHandler {
                 .await
                 .map_err(local)?;
             return Ok(Outcome::Done);
+        }
+        if item.workflow == "packaging"
+            && packaging::stopped(db, packaging::Step::Download)
+                .await
+                .map_err(local)?
+        {
+            // Starting again reschedules these at once.
+            return Ok(defer(
+                packaging::DOWNLOAD_STOPPED,
+                Duration::from_secs(24 * 3600),
+            ));
         }
         if item.workflow == "packaging" && !item.mime_type.starts_with("image/") {
             store::mirror_job(

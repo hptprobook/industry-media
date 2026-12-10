@@ -74,6 +74,7 @@
     "allow-library-delete",
     "allow-packaging-list",
     "allow-packaging-scan",
+    "allow-packaging-set-step",
     "allow-packaging-upload",
     "allow-packaging-set-ignored",
     "allow-telegram-set-chat-workflow"

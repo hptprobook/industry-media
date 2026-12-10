@@ -65,6 +65,7 @@ const COMMANDS: &[&str] = &[
     "library_delete",
     "packaging_list",
     "packaging_scan",
+    "packaging_set_step",
     "packaging_upload",
     "packaging_set_ignored",
     "telegram_set_chat_workflow",

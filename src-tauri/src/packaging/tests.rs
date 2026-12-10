@@ -415,3 +415,27 @@ async fn cleanup_deletes_only_confirmed_uploads() {
     let left: Vec<_> = page.items[0].photos.iter().map(|p| &p.media_id).collect();
     assert_eq!(left, ["two"]);
 }
+
+#[tokio::test]
+async fn a_stopped_step_is_remembered_and_the_others_keep_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::database::open(&dir.path().join("test.sqlite"))
+        .await
+        .unwrap();
+    store::set_stopped(&db, store::Step::Download, true)
+        .await
+        .unwrap();
+    store::set_stopped(&db, store::Step::Download, true)
+        .await
+        .unwrap();
+    assert!(store::stopped(&db, store::Step::Download).await.unwrap());
+    assert!(!store::stopped(&db, store::Step::Scan).await.unwrap());
+    store::set_stopped(&db, store::Step::Download, false)
+        .await
+        .unwrap();
+    assert!(!store::stopped(&db, store::Step::Download).await.unwrap());
+    assert_eq!(
+        store::counts(&db, 1).await.unwrap(),
+        store::Counts::default()
+    );
+}
