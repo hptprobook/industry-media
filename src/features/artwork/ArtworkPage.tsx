@@ -10,6 +10,7 @@ import {
   Tag,
   Typography,
 } from "antd";
+import { PictureOutlined, VideoCameraOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { QueryError } from "../../components/QueryError";
 import { MediaPreview } from "../../components/MediaPreview";
@@ -143,7 +144,8 @@ function OrderCard({
   // The artwork has lettering but no photo shows it (often misread), so these are look-alikes.
   const textMissed = !byText && words.length > 0;
   const photos = item.photos;
-  const unanswered = photos.filter((p) => !p.confirmed && !p.needsReview);
+  // Pressing the button is the user's own check, so it takes the ones flagged for review too.
+  const unanswered = photos.filter((p) => !p.confirmed);
   const answerAll = () =>
     onAnswerAll({
       subBarcode: order.subBarcode,
@@ -196,16 +198,14 @@ function OrderCard({
             <Typography.Text strong>
               Ảnh/video gợi ý
             </Typography.Text>
-            {unanswered.length > 0 && (
-              <Button
-                size="small"
-                type="primary"
-                disabled={saving}
-                onClick={answerAll}
-              >
-                Khớp hết ({unanswered.length})
-              </Button>
-            )}
+            <Button
+              size="small"
+              type="primary"
+              disabled={saving || unanswered.length === 0}
+              onClick={answerAll}
+            >
+              Khớp hết ({unanswered.length})
+            </Button>
           </Flex>
           {textMissed && photos.length > 0 && (
             <Typography.Text type="warning">
@@ -310,27 +310,44 @@ function PhotoTile({
         width={TILE}
         height={TILE}
       />
-      <Typography.Text
-        type="secondary"
-        ellipsis
-        title={`${chatTitle} ${caption}`}
-      >
-        #{rank} · {evidence && `${evidence} · `}
-        {dayjs(messageDate).format("DD/MM HH:mm")}
-        {video && " · video"}
-      </Typography.Text>
+      <Flex gap={8} align="center">
+        <Typography.Text
+          type="secondary"
+          ellipsis
+          title={`${chatTitle} ${caption}`}
+          style={{ minWidth: 0 }}
+        >
+          #{rank} · {evidence && `${evidence} · `}
+          {dayjs(messageDate).format("DD/MM HH:mm")}
+        </Typography.Text>
+        <Tag
+          variant="solid"
+          color={video ? "magenta" : "blue"}
+          icon={video ? <VideoCameraOutlined /> : <PictureOutlined />}
+          style={{ marginInlineEnd: 0, flexShrink: 0 }}
+        >
+          {video ? "Video" : "Ảnh"}
+        </Tag>
+      </Flex>
       {photo.needsReview && <Tag color="warning">{photo.detailMatches ? "Hình khớp, cần kiểm tra chữ" : "Cần kiểm tra chữ"}</Tag>}
       {confirmed && <Tag color="success">Đã chọn</Tag>}
       {!!photo.detailMatches && (
         <Tag color="blue">{photo.detailMatches} điểm khớp</Tag>
       )}
-      <Button size="small" disabled={saving} onClick={onToggle}>
-        {confirmed ? "Bỏ chọn" : "Đúng ảnh đơn này"}
-      </Button>
-      {!confirmed && (
-        <Button size="small" danger disabled={saving} onClick={onReject}>
-          Nhầm, không phải đơn này
+      {confirmed ? (
+        <Button size="small" disabled={saving} onClick={onToggle}>
+          Bỏ chọn
         </Button>
+      ) : (
+        <Flex gap={8}>
+          <Button size="small" style={{ flex: 1 }} disabled={saving} onClick={onToggle}>
+            Apply
+          </Button>
+          {/* Marks the media as wrong for this order. */}
+          <Button size="small" style={{ flex: 1 }} danger disabled={saving} onClick={onReject}>
+            Cancel
+          </Button>
+        </Flex>
       )}
     </Flex>
   );

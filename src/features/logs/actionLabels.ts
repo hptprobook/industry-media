@@ -25,6 +25,7 @@ const LABELS: Record<string, string> = {
   "telegram.chat_unmonitored": "Tắt theo dõi chat Telegram",
   "telegram.history_sync": "Đồng bộ lịch sử Telegram",
   "telegram.media_retry": "Tải lại media lỗi",
+  "media.imported": "Thêm ảnh từ máy",
   "media.deleted": "Xóa ảnh/video trên máy",
   "jobs.cancelled": "Hủy job",
   "jobs.retried": "Thử lại job",

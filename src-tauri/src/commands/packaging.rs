@@ -15,6 +15,7 @@ async fn account(state: &AppState) -> AppResult<i64> {
 pub struct Overview {
     pub status: packaging::Status,
     pub albums: store::Page,
+    pub queue: Vec<packaging::Queued>,
 }
 #[tauri::command]
 pub async fn packaging_list(
@@ -30,6 +31,7 @@ pub async fn packaging_list(
     Ok(Overview {
         status: packaging::status(),
         albums: store::albums(&state.db, account, &filter, limit, offset).await?,
+        queue: packaging::queue(),
     })
 }
 #[tauri::command]
@@ -84,11 +86,6 @@ pub async fn packaging_upload(
             "Chọn 1–10 ảnh và nhập đúng mã đơn".into(),
         ));
     }
-    let _one = packaging::LOCK.try_lock().map_err(|_| {
-        AppError::Validation(
-            "Đang quét/upload; tắt tự động và đợi lượt này dừng để xử lý thủ công".into(),
-        )
-    })?;
     let account = account(&state).await?;
     if state.config.read().await.dry_run {
         return Err(AppError::Validation(
@@ -122,23 +119,63 @@ pub async fn packaging_upload(
             "Có ảnh không thuộc album hoặc đã upload; tải lại danh sách".into(),
         ));
     }
-    let code = input.order_code.trim().to_uppercase();
+    let code = input.order_code.trim().to_owned();
     let (base, client, token) = packaging::connection(&state).await?;
     let mut result = ManualResult {
         uploaded: Vec::new(),
         failed: Vec::new(),
     };
-    for id in input.media_ids {
+    let queued = input
+        .media_ids
+        .iter()
+        .map(|id| packaging::Queued {
+            media_id: id.clone(),
+            album_key: input.album_key.clone(),
+            order_code: code.clone(),
+            sending: false,
+        })
+        .collect();
+    if !packaging::enqueue(queued) {
+        return Err(AppError::Validation(
+            "Có ảnh đang chờ upload; đợi xong hoặc huỷ trước".into(),
+        ));
+    }
+    // Leaves nothing in the list if the command stops half way.
+    let _leftover = Leftover(input.media_ids.clone());
+    // The code is saved for every photo first, so automatic uses it too if it gets there first.
+    for id in &input.media_ids {
         sqlx::query(
             "INSERT INTO packaging_results(media_id,manual_code,state) VALUES(?,?,'ready')
             ON CONFLICT(media_id) DO UPDATE SET manual_code=excluded.manual_code,state='ready'
             WHERE packaging_results.state<>'uploaded' AND packaging_results.ignored=0",
         )
-        .bind(&id)
+        .bind(id)
         .bind(&code)
         .execute(&state.db)
         .await?;
+    }
+    for id in input.media_ids {
         let _upload = crate::commands::upload::UPLOADING.lock().await;
+        // Off the list once this photo is dealt with, however that goes.
+        let _done = Leftover(vec![id.clone()]);
+        let _sending = {
+            let _claim = packaging::CLAIM.lock().await;
+            // Gone from the list means the user cancelled it.
+            if !packaging::is_queued(&id) {
+                continue;
+            }
+            packaging::Sending::start(&id)
+        };
+        if let Some(sent_to) = store::uploaded_code(&state.db, &id).await? {
+            if sent_to == code {
+                result.uploaded.push(id);
+            } else {
+                result
+                    .failed
+                    .push((id, format!("Ảnh đã được tự động upload vào đơn {sent_to}")));
+            }
+            continue;
+        }
         if state.config.read().await.dry_run
             || !state
                 .telegram
@@ -180,9 +217,17 @@ pub async fn packaging_upload(
             }
         }
     }
+    packaging::cleanup(&state).await;
     crate::audit::record(&state.db,crate::audit::Actor::User,"packaging.manual_upload",Some(&input.album_key),
         Some(&serde_json::json!({"orderCode":code,"uploaded":result.uploaded,"failed":result.failed}))).await?;
     Ok(result)
+}
+
+struct Leftover(Vec<String>);
+impl Drop for Leftover {
+    fn drop(&mut self) {
+        self.0.iter().for_each(|id| packaging::dequeue(id));
+    }
 }
 
 #[derive(Deserialize)]
@@ -197,12 +242,13 @@ pub async fn packaging_set_ignored(
     state: State<'_, AppState>,
     input: IgnoreInput,
 ) -> AppResult<usize> {
-    let _one = packaging::LOCK.try_lock().map_err(|_| {
-        AppError::Validation(
-            "Đang quét/upload; tắt tự động và đợi lượt này dừng trước khi bỏ qua ảnh".into(),
-        )
-    })?;
     let account = account(&state).await?;
+    let claim = packaging::CLAIM.lock().await;
+    if input.ignored && input.media_ids.iter().any(|id| packaging::is_sending(id)) {
+        return Err(AppError::Validation(
+            "Ảnh đang được gửi, không huỷ được nữa".into(),
+        ));
+    }
     let changed = store::set_ignored(
         &state.db,
         account,
@@ -211,6 +257,10 @@ pub async fn packaging_set_ignored(
         input.ignored,
     )
     .await?;
+    if input.ignored {
+        input.media_ids.iter().for_each(|id| packaging::dequeue(id));
+    }
+    drop(claim);
     crate::audit::record(
         &state.db,
         crate::audit::Actor::User,

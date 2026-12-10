@@ -90,12 +90,24 @@ pub async fn upload_order(
     pw_order_id: String,
     media_ids: Vec<String>,
 ) -> AppResult<Outcome> {
-    if state.config.read().await.auto_upload_enabled {
-        return Err(AppError::Validation(
-            "Tắt tự động trước khi upload tay".into(),
-        ));
-    }
+    // Uploading by hand takes back an earlier cancel.
+    upload::cancel::clear(&pw_order_id);
     execute_upload(&state, pw_order_id, media_ids, Actor::User).await
+}
+
+/// Stops an order that is waiting or being sent, by hand or by automatic.
+#[tauri::command]
+pub async fn upload_cancel(state: State<'_, AppState>, pw_order_id: String) -> AppResult<()> {
+    upload::cancel::request(&pw_order_id);
+    audit::record(
+        &state.db,
+        Actor::User,
+        "industry.upload_cancelled",
+        Some(&pw_order_id),
+        None,
+    )
+    .await
+    .map(|_| ())
 }
 
 /// Shared execution path for manual and batch uploads, including reconciliation and receipts.
@@ -105,14 +117,13 @@ pub(crate) async fn execute_upload(
     media_ids: Vec<String>,
     actor: Actor,
 ) -> AppResult<Outcome> {
+    // Manual and automatic take turns order by order, so both can be running.
     let _one = UPLOADING.lock().await;
-    if matches!(actor, Actor::User) && state.config.read().await.auto_upload_enabled {
-        return Err(AppError::Validation(
-            "Tắt tự động trước khi upload tay".into(),
-        ));
-    }
     if matches!(actor, Actor::System) && !crate::artwork::automation::enabled(state).await {
         return Err(AppError::Validation("Đã tắt tự động".into()));
+    }
+    if upload::cancel::requested(&pw_order_id) {
+        return Err(AppError::Validation(upload::cancel::REASON.into()));
     }
     let order = assigned_order(state, &pw_order_id).await?;
     if media_ids.is_empty()
@@ -179,11 +190,7 @@ pub async fn resend_approval(
     state: State<'_, AppState>,
     pw_order_id: String,
 ) -> AppResult<Approval> {
-    if state.config.read().await.auto_upload_enabled {
-        return Err(AppError::Validation(
-            "Tắt tự động trước khi gửi duyệt tay".into(),
-        ));
-    }
+    upload::cancel::clear(&pw_order_id);
     execute_approval(&state, pw_order_id, Actor::User).await
 }
 
@@ -195,6 +202,9 @@ pub(crate) async fn execute_approval(
     let _one = UPLOADING.lock().await;
     if matches!(actor, Actor::System) && !crate::artwork::automation::enabled(state).await {
         return Err(AppError::Validation("Đã tắt tự động".into()));
+    }
+    if upload::cancel::requested(&pw_order_id) {
+        return Err(AppError::Validation(upload::cancel::REASON.into()));
     }
     let order = assigned_order(state, &pw_order_id).await?;
     let mut result = with_token(state, |client, token| async move {

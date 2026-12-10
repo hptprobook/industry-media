@@ -23,7 +23,7 @@ use crate::core::{AppError, AppResult};
 
 const PAGE: usize = 100;
 pub const MAX_HISTORY: u32 = 2000;
-const POLL_INTERVAL: Duration = Duration::from_secs(120);
+const POLL_INTERVAL: Duration = Duration::from_secs(60);
 const MIN_BACKOFF: Duration = Duration::from_secs(5);
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
 

@@ -259,7 +259,7 @@ async fn mark(db: &SqlitePool, id: &str, state: &str, error: Option<&str>) -> Ap
     Ok(())
 }
 
-/// Caller holds artwork pipeline + shared upload locks and verifies configuration/account.
+/// Caller holds the shared upload lock and verifies configuration/account.
 pub async fn send<F, Fut>(
     db: &SqlitePool,
     dir: &Path,

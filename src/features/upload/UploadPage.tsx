@@ -16,6 +16,7 @@ import { QueryError } from "../../components/QueryError";
 import {
   useLibraryThumbnail,
   useResendApproval,
+  useUploadCancel,
   useUploadDryRun,
   useUploadOrder,
 } from "../../hooks/queries";
@@ -80,6 +81,9 @@ export function UploadPage() {
           active
         />
       )}
+      {upload.isPending && upload.variables && (
+        <CancelUpload key={upload.submittedAt} pwOrderId={upload.variables.pwOrderId} />
+      )}
       {orders && files.length > 0 && (
         <MetricGrid
           items={[
@@ -124,6 +128,26 @@ export function UploadPage() {
         />
       ))}
     </Flex>
+  );
+}
+
+/** Stops the rest of an order being sent; the file already on its way still finishes. */
+export function CancelUpload({ pwOrderId }: { pwOrderId: string }) {
+  const cancel = useUploadCancel();
+  return (
+    <>
+      <div>
+        <Button
+          danger
+          loading={cancel.isPending}
+          disabled={cancel.isSuccess}
+          onClick={() => cancel.mutate(pwOrderId)}
+        >
+          {cancel.isSuccess ? "Đang huỷ…" : "Hủy upload"}
+        </Button>
+      </div>
+      {cancel.error && <QueryError error={cancel.error} title="Chưa huỷ được" />}
+    </>
   );
 }
 

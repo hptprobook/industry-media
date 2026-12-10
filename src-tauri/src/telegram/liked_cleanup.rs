@@ -13,7 +13,7 @@ use super::store;
 use crate::audit::{self, Actor};
 use crate::core::AppError;
 
-const INTERVAL: Duration = Duration::from_secs(120);
+const INTERVAL: Duration = Duration::from_secs(60);
 const BATCH: usize = 100;
 // Same album neighbourhood as open_media: Telegram albums contain at most ten items.
 const ALBUM_REACH: i32 = 9;

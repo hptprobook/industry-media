@@ -4,6 +4,7 @@
 
 use image::{DynamicImage, Rgb, RgbImage};
 
+mod bracket_refs;
 mod hanging;
 mod portable;
 mod sheet;

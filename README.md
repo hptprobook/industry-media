@@ -27,7 +27,7 @@ lưu trong SQLite nên còn nguyên sau khi tắt ứng dụng.
 
 Tin đã có người like 👍 thì không tải (like một ảnh tính cho cả album). App kiểm tra lúc đọc tin và lúc tải.
 Khi app đang mở và Telegram đã đăng nhập, tác vụ nền còn tự kiểm tra lại media trong các group đang theo dõi,
-nghỉ 2 phút giữa các lượt. Ảnh/video đã tải mà sau đó được like sẽ tự bị xoá khỏi thư viện local,
+nghỉ 1 phút giữa các lượt. Ảnh/video đã tải mà sau đó được like sẽ tự bị xoá khỏi thư viện local,
 kể cả media đã xác nhận đơn, cùng thumbnail và kết quả so ảnh. Một tin được like thì dọn cả album.
 Tin nhắn và media trên Telegram vẫn giữ nguyên. Media đã dọn không được tải lại khi đồng bộ lịch sử.
 Lỗi mạng/tin không còn đọc được không được xem là like; FLOOD_WAIT được tôn trọng và file xoá lỗi được thử lại.
@@ -39,27 +39,29 @@ Lỗi mạng/tin không còn đọc được không được xem là like; FLOOD
 3. Trang **So artwork**: bấm *Lấy đơn và so ảnh*. App đọc chữ và trích đặc trưng XFeat trên ảnh,
    bản tách nền và các frame video. Ảnh gốc luôn được giữ để so; macOS ưu tiên Vision khi tách nền,
    Windows/Linux dùng cách tách nền portable cho nền tương đối đồng màu.
-4. Kết quả cập nhật mỗi 3 giây trong lúc quét; có thể bấm *Đúng ảnh đơn này* hoặc *Khớp hết* ngay.
+4. Kết quả cập nhật mỗi 3 giây trong lúc quét; có thể bấm *Apply* hoặc *Khớp hết* ngay.
    Ưu tiên ảnh có chữ trùng với artwork; khi không khớp chữ, chỉ đề xuất ảnh có đủ điểm XFeat nhất quán
    về hình học. Nhãn *Khớp chi tiết* là số điểm bằng chứng, không phải xác suất đúng.
 5. Đơn có ứng viên được đưa lên trước. Có thể lấy một đơn ở trạng thái bất kỳ bằng ô *Lấy một đơn theo mã*.
    Media tải về sau lượt quét được phân tích ở lượt tiếp theo.
 
-App dùng XFeat + LighterGlue trên CPU, không nạp hoặc chạy DINOv2. LighterGlue chỉ đề xuất điểm; app yêu cầu bộ ghép descriptor độc lập cũng xác nhận, chỉ kiểm tra hình học trên điểm chung và đo độ phủ bằng convex hull ở cả hai ảnh; giới hạn vẫn là 512px/192 điểm. Lượt đầu sau cập nhật cần lập cache mới;
+App dùng XFeat + LighterGlue trên CPU, không nạp hoặc chạy DINOv2. LighterGlue chỉ đề xuất điểm; app yêu cầu bộ ghép descriptor độc lập cũng xác nhận, chỉ kiểm tra hình học trên điểm chung và đo độ phủ bằng convex hull ở cả hai ảnh; giới hạn vẫn là 512px/192 điểm. Bộ tách giá treo đối chiếu hình dáng với hai mẫu giá do xưởng cung cấp, hỗ trợ đảo trái/phải, giữ chiều trên–dưới; giá phải nằm phía trên sản phẩm. Mẫu khác cần có cả thanh đứng và tay đỡ ở phía trên; cạnh thẳng riêng lẻ không đủ để loại cả sản phẩm như mẫu mèo kính ghép. Lượt đầu sau cập nhật cần lập cache mới;
 artwork thumbnail và OCR đã có được dùng lại khi có thể. Các lựa chọn xác nhận được giữ.
 Cache cũ không bị xoá. Model Windows và chất lượng trên đơn thật chưa được đo đầy đủ.
 Chi tiết thuật toán/cache: [ADR 0017](docs/adr/0017-conservative-artwork-consensus.md), sửa quyết định [ADR 0016](docs/adr/0016-lighterglue.md).
 
-App tự lấy lại đơn chờ Media cùng lúc bắt đầu lượt kiểm tra like Telegram, nghỉ 2 phút giữa các lượt.
+App tự lấy lại đơn chờ Media cùng lúc bắt đầu lượt kiểm tra like Telegram, nghỉ 1 phút giữa các lượt.
 Hai việc chạy song song: Telegram bị FLOOD_WAIT hoặc mất kết nối không chặn việc lấy đơn Industry.
 Cần phiên đăng nhập Industry còn hạn. Việc trích XFeat chạy qua hàng đợi riêng, tối đa một lượt đang chạy
 và một lượt chờ, dùng lại cache hiện có. Đơn đã upload và dọn xong không tự quay lại; nhập mã đơn để mở lại khi cần.
 
 ### Ảnh khớp nhầm
 
-Trong "So artwork", bấm **Nhầm, không phải đơn này** trên một ảnh: ảnh đó không được gợi ý cho đơn đó nữa (cả ở trang Album), còn các đơn khác vẫn được so như cũ. **Hoàn tác** trên thẻ đơn lấy lại mọi ảnh đã báo nhầm của đơn. Nếu sau đó bạn tự gán ảnh cho đơn (ở trang Album), lựa chọn gán được ưu tiên.
+Trong "So artwork", bấm **Cancel** trên một ảnh: ảnh đó không được gợi ý cho đơn đó nữa (cả ở trang Album), còn các đơn khác vẫn được so như cũ. **Hoàn tác** trên thẻ đơn lấy lại mọi ảnh đã báo nhầm của đơn. Nếu sau đó bạn tự gán ảnh cho đơn (ở trang Album), lựa chọn gán được ưu tiên.
 
 ## Ảnh & video
+
+Bấm **Thêm ảnh từ máy** để chọn nhiều ảnh JPEG, PNG, WebP hoặc TIFF (tối đa 100 ảnh/lần, 20 MB/ảnh). App lưu bản sao và hiển thị nguồn **Ảnh từ máy**, kèm tên file gốc. Ảnh nhập dùng chung thư viện, album và luồng so artwork/gán đơn; không cần đăng nhập Telegram để nhập. Xóa trong app chỉ xóa bản sao, không đụng file gốc. File ảnh lỗi được báo riêng, các ảnh hợp lệ còn lại vẫn được thêm.
 
 Trang **Ảnh & video** liệt kê file đã tải, lọc theo ảnh/video, xoá một hoặc nhiều. Video có nút play, bấm để xem trong app (tối đa 200 MB). Xoá là xoá hẳn file trên
 máy cùng kết quả so ảnh, chữ đã đọc và xác nhận đơn của nó; app không tải lại, tin nhắn trên Telegram giữ nguyên.
@@ -116,7 +118,7 @@ Sau khi quét xong hết, app upload từng đơn, kiểm tra lại media trùng
 like và dọn local qua cùng luồng upload tay. Đơn QC Lỗi cũng dùng luồng thay media cũ đã mô tả bên dưới.
 File trùng chỉ theo dung lượng hoặc bị chặn giữ nguyên để xem lại. Lỗi một đơn được ghi lại, tiếp tục đơn kế tiếp.
 Nếu quét thiếu/lỗi artwork, OCR, XFeat hoặc geometry, chưa upload cả đợt; sửa lỗi/xóa file lỗi rồi chạy lại.
-Tắt tự động dừng trước đơn kế tiếp, để đơn đang gửi hoàn tất. Upload tay bị chặn khi bật tự động.
+Tắt tự động dừng trước đơn kế tiếp, để đơn đang gửi hoàn tất. Upload tay chạy song song với tự động (hai bên lần lượt từng đơn). Bấm **Hủy** trong hàng đợi upload (hoặc **Hủy upload**) để dừng một đơn: file đang gửi dở vẫn gửi xong, các file sau không gửi, và tự động không gửi lại đơn đó cho đến khi upload tay lại hoặc mở lại app. Nếu app gán sai đơn, gỡ gán file tại Album.
 
 Trạng thái và số đơn/file hiện ngay trên trang Media. Nhật ký giữ quyết định gán và kết quả từng đợt.
 Hủy/timeout/đóng app không tiếp tục gửi từ kết quả dở dang: lượt tiếp theo quét lại trước và reconcile file đã nhận.
@@ -196,16 +198,16 @@ Trong data dir: `config.json`, `db/app.sqlite`, `sessions/` (0700), `media/origi
 
 GitHub Actions (`.github/workflows/windows.yml`) build file cài NSIS khi push lên `main` (trừ khi chỉ đổi tài liệu), hoặc bấm *Run workflow*. Tải file `.exe` ở [Releases](https://github.com/hptprobook/industry-media/releases/latest) (không cần đăng nhập), hoặc ở trang lần chạy, mục *Artifacts* → `industry-media-windows`. File chưa ký số. Cả macOS, Windows và Linux đọc chữ bằng PP-OCRv6 medium (PaddleOCR) đóng gói sẵn trong app, không cần Python hoặc tải model lần đầu. Apple Vision trên Mac chỉ còn dùng để tách nền sản phẩm. Model nặng 139 MB và không nằm trong git: trước khi chạy `cargo test` (mọi hệ điều hành) hoặc build trên mọi hệ điều hành, chạy `node scripts/fetch-ocr-models.mjs`. Chưa kiểm chứng OCR trên máy Windows thật; bộ cài kèm sẵn FFmpeg bản LGPL (`ffmpeg/NOTICE.md` trong thư mục cài), không cần cài thêm hay chỉnh `PATH`.
 
-## Ảnh đóng gói theo OrderID
+## Nhận diện ảnh đóng gói
 
 1. Tại **Telegram**, bật theo dõi group và chọn **Xử lý ảnh → Ảnh đóng gói**.
-2. Đăng nhập Industry, mở **Ảnh đóng gói**, bật **Tự động đọc OrderID và upload**.
-3. App chờ tải xong ảnh, quét toàn bộ lượt rồi mới upload. Chỉ nhận mã ở dòng OrderID và tìm đúng mã đơn thuộc Đóng gói/Vận chuyển. Chỉ cần ảnh; không yêu cầu video, không gọi Pending Approval và giữ nguyên trạng thái đơn.
-4. Ảnh thiếu mã, mã mơ hồ, không tìm thấy đơn, sai trạng thái hoặc upload lỗi được giữ theo album Telegram tại **Cần xử lý**. Chọn ảnh, nhập mã đơn rồi bấm **Upload ảnh đã chọn**; upload thủ công vẫn kiểm tra trạng thái đơn. **Quét lại** đọc lại các ảnh chưa upload.
+2. Đăng nhập Industry, mở **Ảnh đóng gói**, bật **Tự động đọc mã đơn và upload**.
+3. App chờ tải xong ảnh, quét toàn bộ lượt rồi mới upload. Nhận mã ở dòng đầu tiên ngay dưới GENERAL INFORMATION, không cần nhìn thấy nhãn OrderID bên trái. Giữ nguyên toàn bộ dòng mã, gồm hậu tố, chữ hoa/thường, dấu và khoảng trắng bên trong: `4235978708-ITC` vẫn là `4235978708-ITC`, `4233768137-1- ITC` vẫn giữ nguyên. Không áp mẫu mã cố định hoặc tự sửa chữ/số OCR. Nếu OCR tách thành nhiều khối từ, ghép theo thứ tự trái sang phải bằng khoảng trắng. Nhãn OrderID cũ vẫn được hỗ trợ khi không thấy tiêu đề bảng; nếu đọc không rõ hoặc có nhiều bảng mâu thuẫn thì giữ lại kiểm tra thủ công. App tìm đúng mã đơn thuộc Đóng gói/Vận chuyển. Chỉ cần ảnh; không yêu cầu video, không gọi Pending Approval và giữ nguyên trạng thái đơn.
+4. Ảnh thiếu mã, mã mơ hồ, không tìm thấy đơn, sai trạng thái hoặc upload lỗi được giữ theo album Telegram tại **Cần xử lý**. Chọn ảnh, nhập mã đơn rồi bấm **Upload**; upload thủ công vẫn kiểm tra trạng thái đơn. **Quét lại** đọc lại các ảnh chưa upload.
 
-Công tắc độc lập với tự động Media/artwork. Bật công tắc đồng thời tắt chế độ chỉ kiểm tra (dry run); cần URL và phiên đăng nhập Industry hợp lệ. Worker kiểm tra khoảng mỗi 30 giây khi app đang mở. Tắt công tắc dừng trước ảnh kế tiếp; request đã gửi có thể hoàn tất. App đối chiếu tên file theo SHA-256 để tránh gửi trùng khi thử lại. Ảnh local được giữ cả sau upload và không bị dọn theo reaction 👍 của luồng Media; có thể xoá tại Thư viện.
+Công tắc độc lập với tự động Media/artwork. Bật công tắc đồng thời tắt chế độ chỉ kiểm tra (dry run); cần URL và phiên đăng nhập Industry hợp lệ. Worker kiểm tra khoảng mỗi 30 giây khi app đang mở. Tắt công tắc dừng trước ảnh kế tiếp; request đã gửi có thể hoàn tất. App đối chiếu tên file theo SHA-256 để tránh gửi trùng khi thử lại. Ngay khi Industry xác nhận đã nhận, app xoá ảnh khỏi máy và khỏi danh sách (tin nhắn Telegram giữ nguyên, không tải lại); xoá lỗi thì tự thử lại. Ảnh chưa upload được giữ và không bị dọn theo reaction 👍 của luồng Media.
 
-Bốn ảnh mẫu đọc đúng 4/4 bằng Vision macOS và bằng PP-OCRv6 dùng cho Windows/Linux chạy trên máy phát triển. Khi nhãn nhỏ bị bỏ sót, app phóng dải quanh dòng mã để đọc lại và vẫn từ chối mã mơ hồ. Chưa kiểm tra upload lên server thật hoặc chạy chức năng này trên máy Windows thật.
+Khi chữ nhỏ bị bỏ sót, app phóng dải quanh tiêu đề GENERAL INFORMATION hoặc dòng mã để đọc lại và vẫn từ chối mã mơ hồ. Phiên bản nhận diện mới tự quét lại các ảnh chưa upload; có thể bấm **Quét lại** để yêu cầu ngay. Chưa kiểm chứng OCR thực tế trên ảnh mới bị che nhãn, upload lên server thật hoặc chạy chức năng này trên máy Windows thật.
 
 ## Artwork có nhiều mẫu trên một tấm
 
@@ -215,7 +217,7 @@ Phiên bản cache XFeat mới sẽ tính lại artwork/media từ dữ liệu �
 
 ## Bổ sung ảnh còn sót sau Media / QC Pass
 
-Tại **Album**, chọn các ảnh còn sót, nhập mã trong **Bổ sung ảnh còn sót**, bấm **Tìm đơn để bổ sung** để xem đúng mã/trạng thái và số media đã có, rồi bấm **Upload bổ sung**. Tìm được cả đơn đã rời hàng chờ Media; cần đăng nhập Telegram/Industry và quyền upload, tắt tự động Media và dry-run trước khi gửi tay.
+Tại **Album**, chọn các ảnh còn sót, nhập mã trong **Bổ sung ảnh còn sót**, bấm **Tìm đơn để bổ sung** để xem đúng mã/trạng thái và số media đã có, rồi bấm **Upload bổ sung**. Tìm được cả đơn đã rời hàng chờ Media; cần đăng nhập Telegram/Industry và quyền upload, tắt dry-run trước khi gửi tay (không cần tắt tự động).
 
 Chức năng bổ sung yêu cầu1–10ảnh trong đúng một album và đơn đã có media trên Industry. Chỉ thêm ảnh đã chọn, giữ media cũ và trạng thái Industry/CRM, không cần chọn thêm video. Đơn QC Lỗi dùng luồng xử lý QC riêng; đơn chưa có media dùng upload Media lần đầu.
 
@@ -249,6 +251,6 @@ Khi chuyển từ Apple Vision sang PaddleOCR trên Mac, app bỏ cache chữ c�
 Video lấy hai frame ở25% và75% thời lượng, dùng chung cho OCR và so hình. Không tự lấy thêm frame. Khi đọc lại chữ theo frame, cả hai frame phải xác nhận đầy đủ chữ; chỉ giải mã được một frame thì bước đọc lại này chưa đủ để xác nhận. Bản cập nhật làm mới riêng cache video một lần, không xóa lựa chọn hay media đã upload.
 
 
-Media cũng hiển thị các file đã khớp hình nhưng chưa xác minh chữ, với nhãn **Hình khớp, cần kiểm tra chữ**. Có thể chọn từng file thủ công; nhóm này bị loại khỏi **Khớp hết**, tự gán và tự upload. Những file đã xác minh vẫn giữ luồng hiện có.
+Media cũng hiển thị các file đã khớp hình nhưng chưa xác minh chữ, với nhãn **Hình khớp, cần kiểm tra chữ**. Có thể chọn từng file hoặc bấm **Khớp hết** (gồm cả nhóm này); app không tự gán và không tự upload nhóm này khi bạn chưa chọn. Những file đã xác minh vẫn giữ luồng hiện có.
 
 Đơn còn media đã gán được ưu tiên ở đầu trang Media, kể cả khi không còn trong bản danh sách hàng chờ vừa đồng bộ. Đơn giữ lại theo lựa chọn được coi là ngoài hàng chờ tự động; app không tự suy ra trạng thái hiện tại của đơn.

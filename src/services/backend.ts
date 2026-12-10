@@ -1,4 +1,4 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 import type {
   AlbumPage,
   SupplementInput,
@@ -66,7 +66,7 @@ export function toBackendError(err: unknown): BackendError {
   return new BackendError("UNKNOWN", typeof err === "string" ? err : "Lỗi không xác định");
 }
 
-async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+async function call<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
   if (!isTauri()) {
     throw new BackendError(
       "NOT_IN_DESKTOP",
@@ -74,7 +74,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
     );
   }
   try {
-    return await invoke<T>(cmd, args);
+    return await (options ? invoke<T>(cmd, args, options) : invoke<T>(cmd, args));
   } catch (err) {
     throw toBackendError(err);
   }
@@ -86,6 +86,9 @@ export const backend = {
   packagingScan: (rescan = false) => call<boolean>("packaging_scan", { rescan }),
   packagingUpload: (input: PackagingManualInput) => call<PackagingManualResult>("packaging_upload", { input }),
   telegramSetChatWorkflow: (input: { chatId: string; workflow: "media" | "packaging" }) => call<null>("telegram_set_chat_workflow", input),
+  libraryImport: async (file: File) => call<{ mediaId: string }>("library_import", new Uint8Array(await file.arrayBuffer()), {
+    headers: { "x-file-name": encodeURIComponent(file.name) },
+  }),
   libraryList: (query: LibraryQuery) => call<LibraryPage>("library_list", { query }),
   libraryIds: (kind: LibraryKind) => call<string[]>("library_ids", { kind }),
   libraryThumbnail: (mediaId: string) => call<string | null>("library_thumbnail", { mediaId }),
@@ -110,6 +113,7 @@ export const backend = {
   orderMedia: (pwOrderId: string) => call<OrderMedia>("order_media", { pwOrderId }),
   resendApproval: (pwOrderId: string) => call<UploadApproval>("resend_approval", { pwOrderId }),
   uploadOrder: (pwOrderId: string, mediaIds: string[]) => call<UploadOutcome>("upload_order", { pwOrderId, mediaIds }),
+  uploadCancel: (pwOrderId: string) => call<null>("upload_cancel", { pwOrderId }),
   healthCheck: () => call<HealthReport>("health_check"),
   getSystemInfo: () => call<SystemInfo>("get_system_info"),
   getAppPaths: () => call<AppPaths>("get_app_paths"),

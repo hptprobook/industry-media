@@ -622,7 +622,10 @@ export interface PackagingAlbum {
 export interface PackagingOverview {
   status: { running: boolean; phase: string; scanned: number; uploaded: number; held: number; message: string | null };
   albums: { items: PackagingAlbum[]; total: number };
+  /** Photos uploaded by hand that are still waiting or being sent. */
+  queue: PackagingQueued[];
 }
+export interface PackagingQueued { mediaId: string; albumKey: string; orderCode: string; sending: boolean }
 export interface PackagingManualInput { albumKey: string; orderCode: string; mediaIds: string[] }
 export interface PackagingManualResult { uploaded: string[]; failed: [string, string][] }
 

@@ -30,6 +30,7 @@ use crate::storage::paths::safe_join;
 use crate::telegram::like::LikeReport;
 use crate::telegram::media_policy::{extension_for, signature_matches, SIGNATURE_LEN};
 
+pub mod cancel;
 pub mod cleanup;
 pub mod packaging;
 pub mod supplement;
@@ -719,6 +720,18 @@ async fn upload_selected(
             .collect();
         return Ok(outcome);
     }
+    // Asked again before every step that changes something on Industry.
+    let cancelled = || order.pw_order_id.as_deref().is_some_and(cancel::requested);
+    if cancelled() {
+        outcome.failed = chosen
+            .iter()
+            .map(|id| Failure {
+                media_id: id.clone(),
+                reason: cancel::REASON.into(),
+            })
+            .collect();
+        return Ok(outcome);
+    }
     let mut stopped = false;
     if order.qc_error || !order.stale.is_empty() {
         // Nothing is removed unless every chosen file can be sent afterwards.
@@ -782,6 +795,11 @@ async fn upload_selected(
             outcome.failed.push(fail(format!("Không gửi: {reason}")));
             continue;
         };
+        // A file already on its way finishes; the ones after it are not sent.
+        if cancelled() {
+            outcome.failed.push(fail(cancel::REASON.into()));
+            continue;
+        }
         if stopped {
             outcome
                 .failed
@@ -831,7 +849,7 @@ async fn upload_selected(
         outcome.failed.push(fail(reason));
         stopped = true;
     }
-    if !outcome.uploaded.is_empty() && outcome.failed.is_empty() {
+    if !outcome.uploaded.is_empty() && outcome.failed.is_empty() && !cancelled() {
         // The files are in whatever happens here, so a failure is reported beside them.
         outcome.approval = Some(match approve(client, token, &order).await {
             Ok(approval) => approval,

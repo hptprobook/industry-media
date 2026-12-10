@@ -4,7 +4,7 @@ use crate::industry::{
     mock::{sample_user, MockIndustryClient},
     IndustryClient,
 };
-const CODE: &str = "4244230949";
+const CODE: &str = "4233768137-1- itc";
 const ITEM: &str = "65f0a1b2c3d4e5f6a7b8c901";
 const ORDER: &str = "65f0a1b2c3d4e5f6a7b8c9aa";
 async fn fixture(
@@ -354,4 +354,64 @@ async fn ignored_pending_download_does_not_block_the_packaging_queue() {
         .await
         .unwrap();
     assert!(!store::busy(&db, 1).await.unwrap());
+}
+
+#[tokio::test]
+async fn upload_keeps_opaque_order_codes_including_spaces_and_punctuation() {
+    for code in ["4235978708-ITC", "aB  / #42", "Đơn số 17"] {
+        let (dir, db, mock, token) = fixture("qc").await;
+        mock.set_order_detail(
+            code,
+            serde_json::json!({"orderId":ORDER,"pwOrderId":code,"children":[{"itemId":ITEM}]}),
+        );
+        let receipt = crate::upload::packaging::send(
+            &db,
+            dir.path(),
+            &mock,
+            &token,
+            "https://example.test",
+            1,
+            "one",
+            code,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.order_code, code);
+        let saved: String =
+            sqlx::query_scalar("SELECT uploaded_code FROM packaging_results WHERE media_id='one'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(saved, code);
+    }
+}
+
+#[tokio::test]
+async fn cleanup_deletes_only_confirmed_uploads() {
+    let (dir, db, mock, token) = fixture("qc").await;
+    photo(&db, dir.path(), "two", 2, Some(77)).await;
+    crate::upload::packaging::send(
+        &db,
+        dir.path(),
+        &mock,
+        &token,
+        "https://example.test",
+        1,
+        "one",
+        CODE,
+    )
+    .await
+    .unwrap();
+    let thumbnail = |id: &str| dir.path().join(format!("{id}.thumb"));
+    let dirs = crate::telegram::library::Dirs {
+        media: dir.path(),
+        thumbnail: &thumbnail,
+    };
+    let removed = delete_uploaded(&db, &dirs).await.unwrap();
+    assert_eq!((removed.deleted, removed.failed), (1, 0));
+    assert!(!dir.path().join("one").exists());
+    assert!(dir.path().join("two").exists());
+    let page = store::albums(&db, 1, "all", 10, 0).await.unwrap();
+    let left: Vec<_> = page.items[0].photos.iter().map(|p| &p.media_id).collect();
+    assert_eq!(left, ["two"]);
 }

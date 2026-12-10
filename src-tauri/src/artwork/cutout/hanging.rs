@@ -36,7 +36,27 @@ fn neighbours(at: usize, w: usize, h: usize) -> impl Iterator<Item = usize> {
         .flat_map(move |yy| (x.saturating_sub(1)..=(x + 1).min(w - 1)).map(move |xx| yy * w + xx))
 }
 fn bracket(p: &Part, labels: &[usize], id: usize, w: usize, h: usize) -> bool {
-    if p.w() < w / 4 || p.h() < h / 10 || p.pixels.len() < p.w() * 3 {
+    // Mounting arms are sparse; broad filled product panels must remain intact.
+    if p.w() < w / 4
+        || p.h() < h / 10
+        || p.pixels.len() < p.w() * 3
+        || p.pixels.len() * 100 > p.area() * 40
+    {
+        return false;
+    }
+    if super::bracket_refs::matches(p.w(), p.h(), |x, y| labels[(p.y0 + y) * w + p.x0 + x] == id) {
+        return true;
+    }
+    // A bracket needs a projecting arm near its top as well as a vertical mounting plate.
+    // A product outline can have a straight side (e.g. a stained-glass animal's leg), but that
+    // must never make the entire product disposable hardware.
+    let top = p.y0 + p.h() / 3;
+    let minimum_thickness = 3.max(p.h() * 3 / 100);
+    // Follow a curved arm across columns; it need not form one straight horizontal row.
+    let arm_columns = (p.x0..=p.x1)
+        .filter(|&x| (p.y0..=top).filter(|&y| labels[y * w + x] == id).count() >= minimum_thickness)
+        .count();
+    if arm_columns * 100 < p.w() * 80 {
         return false;
     }
     // A mounting plate is a solid narrow vertical strip near either end of the projecting arm.
@@ -63,7 +83,12 @@ fn bracket(p: &Part, labels: &[usize], id: usize, w: usize, h: usize) -> bool {
 }
 
 pub(super) fn focus(picture: &RgbImage) -> Focus {
-    let small = image::imageops::thumbnail(picture, 512, 512);
+    // imageops::thumbnail uses the requested dimensions exactly; preserve the original aspect
+    // before comparing the shape with workshop references or interpreting mounting geometry.
+    let scale = (512.0 / picture.width().max(picture.height()).max(1) as f32).min(1.0);
+    let width = (picture.width() as f32 * scale).round().max(1.0) as u32;
+    let height = (picture.height() as f32 * scale).round().max(1.0) as u32;
+    let small = image::imageops::thumbnail(picture, width, height);
     let (w, h) = (small.width() as usize, small.height() as usize);
     if w < 64 || h < 64 {
         return Focus::Absent;
@@ -140,7 +165,15 @@ pub(super) fn focus(picture: &RgbImage) -> Focus {
     let brackets: Vec<_> = parts
         .iter()
         .enumerate()
-        .filter(|(i, p)| bracket(p, &labels, i + 1, w, h))
+        .filter(|(i, p)| {
+            // Ignore dimension labels, but never classify a lower object as the top mounting arm.
+            let product_above = parts.iter().any(|other| {
+                other.y1 + h / 50 < p.y0
+                    && other.area() * 16 >= w * h
+                    && other.pixels.len() * 100 >= w * h
+            });
+            !product_above && bracket(p, &labels, i + 1, w, h)
+        })
         .collect();
     if brackets.is_empty() {
         return Focus::Absent;
@@ -254,6 +287,119 @@ mod tests {
             }
         })
     }
+    #[test]
+    fn mounting_hardware_cannot_be_below_the_product() {
+        assert!(matches!(
+            focus(&image::imageops::rotate180(&drawing(true))),
+            Focus::Absent
+        ));
+    }
+
+    #[test]
+    fn a_rectangular_product_panel_is_not_a_wall_bracket() {
+        let image =
+            crate::artwork::frames::decode(include_bytes!("../fixtures/florida-product-panel.jpg"))
+                .unwrap();
+        let mut views = vec![image.clone()];
+        views.extend(super::super::photo_view(&image));
+        for view in views {
+            assert!(
+                matches!(focus(&super::super::on_white(&view)), Focus::Absent),
+                "keep product panels and their cutouts"
+            );
+        }
+    }
+
+    #[test]
+    fn provided_hardware_only_images_are_removed_in_reversed_orientations() {
+        for (reference, bytes) in [
+            include_bytes!("../fixtures/bracket-curved-reference.png").as_slice(),
+            include_bytes!("../fixtures/bracket-hooks-reference.png").as_slice(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let image = crate::artwork::frames::decode(bytes).unwrap();
+            let picture = super::super::on_white(&image);
+            assert!(
+                matches!(focus(&image::imageops::rotate180(&picture)), Focus::Absent),
+                "do not accept an upside-down bracket"
+            );
+            for (orientation, picture) in
+                [picture.clone(), image::imageops::flip_horizontal(&picture)]
+                    .into_iter()
+                    .enumerate()
+            {
+                let clean = match focus(&picture) {
+                    Focus::Hardware(clean) => clean,
+                    Focus::Face { bounds, .. } => panic!("reference {reference}, orientation {orientation}: unexpected face {bounds:?}"),
+                    Focus::Absent => panic!("reference {reference}, orientation {orientation}: no hardware recognized"),
+                };
+                let dark_before = picture
+                    .pixels()
+                    .filter(|p| p.0.iter().all(|c| *c < 112))
+                    .count();
+                let dark_after = clean
+                    .pixels()
+                    .filter(|p| p.0.iter().all(|c| *c < 112))
+                    .count();
+                assert!(
+                    dark_after * 4 < dark_before,
+                    "remove the bracket, including in reverse orientation"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn curved_real_bracket_still_isolates_the_sign_face() {
+        let image = crate::artwork::frames::decode(include_bytes!(
+            "../fixtures/curved-hanging-bracket.jpg"
+        ))
+        .unwrap();
+        for picture in [
+            image.to_rgb8(),
+            image::imageops::flip_horizontal(&image.to_rgb8()),
+        ] {
+            let Focus::Face { bounds, .. } = focus(&picture) else {
+                panic!("curved arm must remain recognized")
+            };
+            assert!(bounds[1] > picture.height() / 3);
+        }
+    }
+
+    #[test]
+    fn stained_glass_cat_is_not_erased_as_mounting_hardware() {
+        let image =
+            crate::artwork::frames::decode(include_bytes!("../fixtures/stained-glass-cat.jpg"))
+                .unwrap();
+        for picture in [
+            image.to_rgb8(),
+            image::imageops::flip_horizontal(&image.to_rgb8()),
+        ] {
+            assert!(
+                matches!(focus(&picture), Focus::Absent),
+                "keep the complete product"
+            );
+        }
+    }
+
+    #[test]
+    fn a_vertical_product_edge_without_a_projecting_arm_is_not_hardware() {
+        let picture = RgbImage::from_fn(512, 640, |x, y| {
+            let body = (x as i32 - 260).pow(2) + (y as i32 - 440).pow(2) * 2 < 140_i32.pow(2);
+            let leg = (355..380).contains(&x) && (190..580).contains(&y);
+            if body || leg {
+                Rgb([0, 0, 0])
+            } else {
+                Rgb([94, 94, 94])
+            }
+        });
+        for picture in [picture.clone(), image::imageops::flip_horizontal(&picture)] {
+            assert!(matches!(focus(&picture), Focus::Absent));
+        }
+    }
+
     #[test]
     fn keeps_a_small_product_even_when_other_ink_is_below_three_percent() {
         let mut picture = drawing(false);

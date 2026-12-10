@@ -31,7 +31,7 @@ describe("PackagingPage", () => {
     mocks.packagingUpload.mockResolvedValue({ uploaded: ["one"], failed: [] });
     const user = userEvent.setup(); show();
     expect(await screen.findByText("Không thấy nhãn OrderID rõ ràng")).toBeTruthy();
-    const button = screen.getByRole("button", { name: /Upload ảnh đã chọn \(1\)/ });
+    const button = screen.getByRole("button", { name: /Upload \(1\)/ });
     expect(button.hasAttribute("disabled")).toBe(true);
     await user.type(screen.getByRole("textbox", { name: "Mã đơn album 1:2:g77" }), "4244230949");
     await user.click(button);
@@ -44,7 +44,7 @@ describe("PackagingPage", () => {
     const user = userEvent.setup(); show();
     const boxes = await screen.findAllByRole("checkbox", { name: "Chọn ảnh" });
     await user.click(boxes[1] as HTMLElement);
-    await user.click(screen.getByRole("button", { name: "Bỏ qua đã chọn (1)" }));
+    await user.click(screen.getByRole("button", { name: "Bỏ qua (1)" }));
     await waitFor(() => expect(mocks.packagingSetIgnored).toHaveBeenCalledWith({ albumKey: "1:2:g77", mediaIds: ["one"], ignored: true }));
     expect(mocks.packagingUpload).not.toHaveBeenCalled();
   });
@@ -54,13 +54,22 @@ describe("PackagingPage", () => {
     const user = userEvent.setup(); show();
     await user.click(await screen.findByRole("button", { name: "Khôi phục ảnh" }));
     await waitFor(() => expect(mocks.packagingSetIgnored).toHaveBeenCalledWith({ albumKey: "1:2:g77", mediaIds: ["one"], ignored: false }));
-    expect(screen.queryByRole("button", { name: /Upload ảnh đã chọn/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Upload \(/ })).toBeNull();
     expect(mocks.packagingUpload).not.toHaveBeenCalled();
   });
-  it("disables skip while the scanner/uploader is active", async () => {
+  it("keeps manual actions open while automatic is running", async () => {
     const value = await mocks.packagingList(); value.status.running = true;
     mocks.packagingList.mockResolvedValue(value); show();
-    expect(await screen.findByRole("button", { name: "Bỏ qua ảnh" })).toHaveProperty("disabled", true);
+    expect(await screen.findByRole("button", { name: "Bỏ qua ảnh" })).toHaveProperty("disabled", false);
+  });
+
+  it("lists manual uploads and cancels one that is still waiting", async () => {
+    const value = await mocks.packagingList();
+    value.queue = [{ mediaId: "one", albumKey: "1:2:g77", orderCode: "4244230949", sending: false }];
+    mocks.packagingList.mockResolvedValue(value);
+    const user = userEvent.setup(); show();
+    await user.click(await screen.findByRole("button", { name: "Huỷ upload ảnh đơn 4244230949" }));
+    await waitFor(() => expect(mocks.packagingSetIgnored).toHaveBeenCalledWith({ albumKey: "1:2:g77", mediaIds: ["one"], ignored: true }));
   });
 
   it("returns to the first page after skipping so the last page cannot become stranded", async () => {

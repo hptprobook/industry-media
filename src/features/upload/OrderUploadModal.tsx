@@ -6,7 +6,7 @@ import {
   useUploadCheck,
   useUploadOrder,
 } from "../../hooks/queries";
-import { OrderCard, UploadResult } from "./UploadPage";
+import { CancelUpload, OrderCard, UploadResult } from "./UploadPage";
 
 /** Checks one order on Industry, then uploads it on the user's click. */
 export function OrderUploadModal({
@@ -48,6 +48,9 @@ export function OrderUploadModal({
             }
             active
           />
+        )}
+        {upload.isPending && (
+          <CancelUpload key={upload.submittedAt} pwOrderId={pwOrderId} />
         )}
         {check.error && (
           <QueryError error={check.error} title="Không kiểm tra được đơn" />

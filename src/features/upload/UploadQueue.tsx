@@ -19,6 +19,8 @@ type JobState =
   | "waiting"
   | "checking"
   | "uploading"
+  | "cancelling"
+  | "cancelled"
   | "done"
   | "warning"
   | "review"
@@ -36,13 +38,16 @@ const STATES: Record<JobState, { label: string; color: string }> = {
   waiting: { label: "Đang chờ", color: "default" },
   checking: { label: "Đang kiểm tra", color: "processing" },
   uploading: { label: "Đang upload", color: "processing" },
+  cancelling: { label: "Đang huỷ", color: "warning" },
+  cancelled: { label: "Đã huỷ", color: "default" },
   done: { label: "Xong", color: "success" },
   warning: { label: "Xong, cần xem", color: "warning" },
   review: { label: "Chưa gửi", color: "warning" },
   error: { label: "Lỗi", color: "error" },
 };
 
-const ACTIVE: JobState[] = ["waiting", "checking", "uploading"];
+const ACTIVE: JobState[] = ["waiting", "checking", "uploading", "cancelling"];
+const CANCELLABLE: JobState[] = ["waiting", "checking", "uploading"];
 
 interface Queue {
   /** The order's job that has not finished yet. */
@@ -60,8 +65,8 @@ export function useUploadQueue() {
 
 /**
  * Uploads orders one after another in the background, whichever page is shown. A file that needs a
- * human look stops its order before anything is sent, and nothing is retried by itself. The queue
- * lives only as long as the window.
+ * human look stops its order before anything is sent, and nothing is retried by itself. Any order
+ * can be cancelled until Industry has all its files. The queue lives only as long as the window.
  */
 export function UploadQueueProvider({ children }: { children: ReactNode }) {
   const client = useQueryClient();
@@ -91,9 +96,11 @@ export function UploadQueueProvider({ children }: { children: ReactNode }) {
               : j,
           ),
         );
+      const current = () => list.current.find((j) => j.id === job.id)?.state;
       try {
         set("checking");
         const order = (await backend.uploadCheck(job.pwOrderId)).orders[0];
+        if (current() !== "checking") continue;
         if (!order) {
           set("review", "Đơn không còn file chờ upload.");
           continue;
@@ -113,9 +120,14 @@ export function UploadQueueProvider({ children }: { children: ReactNode }) {
         }
         set("uploading");
         const outcome = await backend.uploadOrder(job.pwOrderId, job.mediaIds);
-        set(...result(outcome));
+        if (current() === "cancelling" && outcome.failed.length > 0) {
+          set("cancelled", `Industry đã nhận ${outcome.uploaded.length} file, phần còn lại đã huỷ.`);
+        } else {
+          set(...result(outcome));
+        }
       } catch (error) {
-        set("error", toBackendError(error).message);
+        if (current() === "cancelling") set("cancelled", "");
+        else if (current() !== "cancelled") set("error", toBackendError(error).message);
       }
       // Not awaited: the next order must not wait for the pages to be redrawn.
       void refreshAfterUpload(client);
@@ -144,13 +156,24 @@ export function UploadQueueProvider({ children }: { children: ReactNode }) {
 
   const drop = (id: number) => save(list.current.filter((j) => j.id !== id));
 
+  const change = (id: number, patch: Partial<UploadJob>) =>
+    save(list.current.map((j) => (j.id === id ? { ...j, ...patch } : j)));
+
+  // The backend is told too, so that automatic does not send what was just cancelled.
+  const cancel = (job: UploadJob) => {
+    change(job.id, { state: job.state === "uploading" ? "cancelling" : "cancelled" });
+    backend.uploadCancel(job.pwOrderId).catch((error: unknown) =>
+      change(job.id, { state: "error", message: `Chưa huỷ được: ${toBackendError(error).message}` }),
+    );
+  };
+
   return (
     <Context.Provider value={queue}>
       {children}
       {jobs.length > 0 && (
         <UploadQueuePanel
           jobs={jobs}
-          onDrop={drop}
+          onCancel={cancel}
           onClear={() =>
             save(list.current.filter((j) => ACTIVE.includes(j.state)))
           }
@@ -204,19 +227,19 @@ function sentResult(outcome: UploadOutcome): [JobState, string] {
 
 function UploadQueuePanel({
   jobs,
-  onDrop,
+  onCancel,
   onClear,
   onView,
 }: {
   jobs: UploadJob[];
-  onDrop: (id: number) => void;
+  onCancel: (job: UploadJob) => void;
   onClear: () => void;
   onView: (job: UploadJob) => void;
 }) {
   const [folded, setFolded] = useState(false);
   const left = jobs.filter((j) => ACTIVE.includes(j.state)).length;
   const attention = jobs.filter(
-    (j) => !ACTIVE.includes(j.state) && j.state !== "done",
+    (j) => !ACTIVE.includes(j.state) && j.state !== "done" && j.state !== "cancelled",
   ).length;
   return (
     <Card
@@ -255,8 +278,8 @@ function UploadQueuePanel({
               </Tag>
             </Flex>
             <Flex gap={4}>
-              {job.state === "waiting" && (
-                <Button size="small" onClick={() => onDrop(job.id)}>
+              {CANCELLABLE.includes(job.state) && (
+                <Button size="small" danger onClick={() => onCancel(job)}>
                   Hủy
                 </Button>
               )}

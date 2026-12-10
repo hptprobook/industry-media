@@ -1,20 +1,11 @@
-//! Identify the value of the OrderID row, never the first arbitrary number in an image.
+//! Read the full first value row below GENERAL INFORMATION without rewriting the order code.
 use crate::artwork::ocr::TextBlock;
 use std::collections::BTreeSet;
 
-pub const VERSION: &str = "orderid-row-v3";
+pub const VERSION: &str = "packaging-full-row-v5";
 
 pub fn valid_code(value: &str) -> bool {
-    if value.len() == 10 && value.bytes().all(|b| b.is_ascii_digit()) {
-        return true;
-    }
-    let prefix = value
-        .bytes()
-        .take_while(|b| b.is_ascii_alphabetic())
-        .count();
-    (2..=6).contains(&prefix)
-        && (6..=16).contains(&(value.len().saturating_sub(prefix)))
-        && value[prefix..].bytes().all(|b| b.is_ascii_digit())
+    crate::industry::client::validate_order_code(value, "Mã đơn").is_ok()
 }
 
 fn normalized(text: &str) -> String {
@@ -24,91 +15,184 @@ fn normalized(text: &str) -> String {
         .collect()
 }
 
-// Only label glyph confusion is tolerated; order-code digits are never rewritten.
 const LABELS: [&str; 9] = [
     "orderid", "rderid", "derid", "orderld", "rderld", "derld", "orderd", "rderd", "derd",
 ];
 
-fn label(text: &str) -> bool {
-    LABELS.iter().any(|p| {
-        let n = normalized(text);
-        n == *p || n.strip_prefix(p).is_some_and(valid_code)
-    })
-}
-
-fn codes(text: &str) -> Vec<String> {
-    let mut result: Vec<_> = text
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|s| valid_code(s))
-        .map(str::to_uppercase)
-        .collect();
-    let n = normalized(text);
-    for prefix in LABELS {
-        if let Some(value) = n.strip_prefix(prefix).filter(|s| valid_code(s)) {
-            result.push(value.to_uppercase());
+// Only the label is normalized. Never normalize the value following it.
+fn inline_value(text: &str) -> Option<&str> {
+    for (i, c) in text.char_indices() {
+        let end = i + c.len_utf8();
+        if LABELS.contains(&normalized(&text[..end]).as_str()) {
+            let value = text[end..].trim_start_matches([' ', ':', '：']);
+            return Some(value);
         }
     }
-    result
+    None
 }
 
-/// Return a single row value or a stable reason that keeps the photo for manual review.
+fn label(text: &str) -> bool {
+    inline_value(text).is_some()
+}
+
+fn geometry(b: &&TextBlock) -> bool {
+    [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite()) && b.width > 0.0 && b.height > 0.0
+}
+fn usable(b: &&TextBlock) -> bool {
+    geometry(b) && b.confidence.is_none_or(|c| c >= 0.7)
+}
+
+fn general_information(blocks: &[TextBlock]) -> Vec<TextBlock> {
+    let mut anchors: Vec<_> = blocks
+        .iter()
+        .filter(usable)
+        .filter(|b| normalized(&b.text) == "generalinformation")
+        .cloned()
+        .collect();
+    for a in blocks
+        .iter()
+        .filter(usable)
+        .filter(|b| normalized(&b.text) == "general")
+    {
+        for b in blocks
+            .iter()
+            .filter(usable)
+            .filter(|b| normalized(&b.text) == "information")
+        {
+            if b.x >= a.x + a.width * 0.5
+                && b.x - (a.x + a.width) < 0.05
+                && (b.y - a.y).abs() <= a.height.max(b.height)
+            {
+                let mut joined = a.clone();
+                joined.text = "GENERAL INFORMATION".into();
+                joined.width = b.x + b.width - a.x;
+                joined.height = a.height.max(b.height);
+                anchors.push(joined);
+            }
+        }
+    }
+    anchors
+}
+
+const UNCLEAR: &str = "Không đọc rõ toàn bộ dòng mã đơn; cần kiểm tra thủ công";
+
+fn row_text(mut row: Vec<&TextBlock>) -> Result<String, &'static str> {
+    row.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let mut kept: Vec<&TextBlock> = Vec::new();
+    for b in row {
+        if !usable(&b) {
+            return Err(UNCLEAR);
+        }
+        if let Some(previous) = kept.last() {
+            if b.x < previous.x + previous.width * 0.8 {
+                // Repeated crop observations must agree; do not concatenate duplicates.
+                if b.text.trim() == previous.text.trim() {
+                    continue;
+                }
+                return Err(UNCLEAR);
+            }
+        }
+        kept.push(b);
+    }
+    // A line observation retains all its original internal spaces and punctuation.
+    // Word observations are ordered from left to right and separated by a space.
+    let value = kept
+        .iter()
+        .map(|b| b.text.trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if valid_code(&value) {
+        Ok(value)
+    } else {
+        Err(UNCLEAR)
+    }
+}
+
+fn unique(found: BTreeSet<String>) -> Result<String, &'static str> {
+    match found.len() {
+        0 => Err(UNCLEAR),
+        1 => Ok(found.into_iter().next().unwrap()),
+        _ => Err("Có nhiều dòng mã đơn mâu thuẫn; cần chọn thủ công"),
+    }
+}
+
 pub fn extract(blocks: &[TextBlock]) -> Result<String, &'static str> {
-    let usable = |b: &&TextBlock| {
-        b.confidence.is_none_or(|c| c >= 0.7)
-            && [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite())
-            && b.width > 0.0
-            && b.height > 0.0
-    };
-    let mut anchors: Vec<TextBlock> = blocks
+    let headers = general_information(blocks);
+    let mut found = BTreeSet::new();
+    for anchor in &headers {
+        let rows: Vec<_> = blocks
+            .iter()
+            .filter(geometry)
+            .filter(|b| {
+                let delta = b.y + b.height / 2.0 - (anchor.y + anchor.height / 2.0);
+                delta >= anchor.height.max(b.height) * 0.8
+                    && delta <= (anchor.height * 4.0).max(0.035)
+                    && b.x >= anchor.x - (anchor.height * 2.0).max(0.015)
+                    && b.x <= anchor.x + anchor.width.max(0.25)
+            })
+            .collect();
+        let first = rows
+            .iter()
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .ok_or(UNCLEAR)?;
+        let row = rows
+            .iter()
+            .copied()
+            .filter(|b| (b.y - first.y).abs() <= first.height.max(b.height) * 0.6)
+            .collect();
+        found.insert(row_text(row)?);
+    }
+    if !headers.is_empty() {
+        return unique(found);
+    }
+
+    // Compatibility with old labels: retain the full inline value or value row.
+    let mut labels: Vec<_> = blocks
         .iter()
         .filter(usable)
         .filter(|b| label(&b.text))
         .cloned()
         .collect();
-    // Portable OCR exposes words, while Vision usually exposes the whole label line.
     for a in blocks
         .iter()
         .filter(usable)
-        .filter(|b| ["order", "rder", "der"].contains(&normalized(&b.text).as_str()))
+        .filter(|b| normalized(&b.text) == "order")
     {
         for b in blocks
             .iter()
             .filter(usable)
             .filter(|b| normalized(&b.text) == "id")
         {
-            if b.x >= a.x
+            if b.x >= a.x + a.width
                 && b.x - (a.x + a.width) < 0.05
                 && (b.y - a.y).abs() <= a.height.max(b.height)
             {
                 let mut joined = a.clone();
                 joined.text = "OrderID".into();
                 joined.width = b.x + b.width - a.x;
-                anchors.push(joined);
+                labels.push(joined);
             }
         }
     }
-    if anchors.is_empty() {
-        return Err("Không thấy nhãn OrderID rõ ràng");
-    }
-    let mut found = BTreeSet::new();
-    for anchor in &anchors {
-        for c in codes(&anchor.text) {
-            found.insert(c);
+    for anchor in labels {
+        let value = inline_value(&anchor.text).unwrap_or("");
+        if !value.is_empty() {
+            found.insert(value.to_owned());
+            continue;
         }
-        for b in blocks.iter().filter(usable) {
-            // Photograph perspective can tilt the row. Distant barcodes are excluded.
-            let same_row = ((b.y + b.height / 2.0) - (anchor.y + anchor.height / 2.0)).abs()
-                <= (2.5 * anchor.height.max(b.height)).max(0.045);
-            if same_row && b.x >= anchor.x + anchor.width * 0.5 && b.x - anchor.x <= 0.65 {
-                found.extend(codes(&b.text));
-            }
-        }
+        let rows: Vec<_> = blocks
+            .iter()
+            .filter(geometry)
+            .filter(|b| {
+                ((b.y + b.height / 2.0) - (anchor.y + anchor.height / 2.0)).abs()
+                    <= (2.5 * anchor.height.max(b.height)).max(0.045)
+                    && b.x >= anchor.x + anchor.width
+                    && b.x - anchor.x <= 0.65
+            })
+            .collect();
+        found.insert(row_text(rows)?);
     }
-    match found.len() {
-        0 => Err("Không đọc được mã tại dòng OrderID"),
-        1 => Ok(found.into_iter().next().unwrap()),
-        _ => Err("Có nhiều mã tại dòng OrderID; cần chọn thủ công"),
-    }
+    unique(found)
 }
 
 /// Re-read a bounded strip around candidate rows when small labels were missed.
@@ -126,12 +210,15 @@ where
     if first.is_ok() {
         return Ok(first);
     }
-    let candidates: Vec<_> = blocks
-        .iter()
-        .filter(|b| !codes(&b.text).is_empty() || label(&b.text))
-        .take(8)
-        .cloned()
-        .collect();
+    let mut candidates = general_information(&blocks);
+    candidates.extend(
+        blocks
+            .iter()
+            .filter(|b| b.text.chars().any(|c| c.is_ascii_digit()) || label(&b.text))
+            .take(8)
+            .cloned(),
+    );
+    candidates.truncate(8);
     let (iw, ih) = (image.width() as f32, image.height() as f32);
     if iw == 0.0 || ih == 0.0 {
         return Ok(first);
@@ -140,7 +227,7 @@ where
         if ![b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite()) {
             continue;
         }
-        let margin = (b.height * 3.0).max(0.05);
+        let margin = (b.height * 5.0).max(0.05);
         let left = ((b.x - 0.65).max(0.0) * iw).floor() as u32;
         let top = ((b.y - margin).max(0.0) * ih).floor() as u32;
         let extra_right = if label(&b.text) { 0.65 } else { 0.05 };
@@ -180,52 +267,136 @@ mod tests {
         }
     }
     #[test]
-    fn row_geometry_ignores_another_ten_digit_number_and_refuses_ambiguity() {
-        let mut b = vec![
-            block("2892989720", 0.2, 0.8),
-            block("der ID", 0.2, 0.25),
-            block("4245862632", 0.5, 0.27),
-        ];
-        assert_eq!(extract(&b).unwrap(), "4245862632");
-        b.push(block("4244230949", 0.65, 0.27));
-        assert!(extract(&b).is_err());
-        assert!(extract(&[block("4245862632", 0.5, 0.27)]).is_err());
+    fn keeps_the_full_first_row_for_every_order_format() {
+        for code in [
+            "4235978708-ITC",
+            "4233768137-1- ITC",
+            "Ab  cd / #17.Đ",
+            "abc",
+            "00042",
+            "42359787O8-ITC",
+        ] {
+            let blocks = [
+                block("GENERAL INFORMATION", 0.47, 0.56),
+                block(code, 0.47, 0.58),
+                block("John Hancock", 0.47, 0.60),
+                block("717 Waterford Road", 0.47, 0.62),
+                block("2892989720", 0.75, 0.82),
+            ];
+            assert_eq!(extract(&blocks).unwrap(), code);
+        }
     }
     #[test]
-    fn split_and_inline_labels_work_but_low_confidence_and_wrong_lengths_do_not() {
+    fn split_header_and_value_words_keep_case_and_suffix() {
+        assert_eq!(
+            extract(&[
+                block("GENERAL", 0.3, 0.4),
+                block("INFORMATION", 0.43, 0.4),
+                block("4233768137-1-", 0.3, 0.42),
+                block("itc", 0.43, 0.42)
+            ])
+            .unwrap(),
+            "4233768137-1- itc"
+        );
+    }
+    #[test]
+    fn low_confidence_first_row_is_not_skipped_for_another_value() {
+        let mut low = block("4235978708-ITC", 0.3, 0.42);
+        low.confidence = Some(0.2);
+        assert!(extract(&[
+            block("GENERAL INFORMATION", 0.3, 0.4),
+            low,
+            block("Address 42", 0.3, 0.44)
+        ])
+        .is_err());
+    }
+    #[test]
+    fn arbitrary_numbers_outside_the_value_row_are_not_codes() {
+        for row in [
+            block("4235978708", 0.3, 0.6),
+            block("4235978708", 0.05, 0.42),
+            block("4235978708", 0.3, 0.35),
+        ] {
+            assert!(extract(&[block("GENERAL INFORMATION", 0.3, 0.4), row]).is_err());
+        }
+        assert!(extract(&[block("4235978708-ITC", 0.3, 0.42)]).is_err());
+    }
+    #[test]
+    fn overlapping_disagreement_and_multiple_tables_require_review() {
+        assert!(extract(&[
+            block("GENERAL INFORMATION", 0.3, 0.4),
+            block("A-itc", 0.3, 0.42),
+            block("B-itc", 0.3, 0.42)
+        ])
+        .is_err());
+        assert!(extract(&[
+            block("GENERAL INFORMATION", 0.3, 0.4),
+            block("A-itc", 0.3, 0.42),
+            block("GENERAL INFORMATION", 0.3, 0.7),
+            block("B-itc", 0.3, 0.72)
+        ])
+        .is_err());
+    }
+    #[test]
+    fn old_labels_preserve_the_entire_value() {
+        assert_eq!(
+            extract(&[block("Order ID: ab-1-  itc", 0.1, 0.2)]).unwrap(),
+            "ab-1-  itc"
+        );
         assert_eq!(
             extract(&[
                 block("Order", 0.1, 0.2),
                 block("ID", 0.23, 0.2),
-                block("4241269579", 0.5, 0.2)
+                block("Ab-1 ITC", 0.5, 0.2)
             ])
             .unwrap(),
-            "4241269579"
+            "Ab-1 ITC"
         );
         assert_eq!(
-            extract(&[block("Order ID: 4239984191", 0.1, 0.2)]).unwrap(),
-            "4239984191"
+            extract(&[
+                block("der ID", 0.2, 0.25),
+                block("4245862632", 0.5, 0.27),
+                block("2892989720", 0.2, 0.8)
+            ])
+            .unwrap(),
+            "4245862632"
         );
-        let mut low = block("4241269579", 0.5, 0.2);
-        low.confidence = Some(0.2);
-        assert!(extract(&[block("OrderID", 0.1, 0.2), low]).is_err());
-        assert_eq!(
-            extract(&[block("derD", 0.1, 0.2), block("4241269579", 0.5, 0.2)]).unwrap(),
-            "4241269579"
-        );
-        assert!(!valid_code("424126957"));
-        assert!(!valid_code("42412695791"));
-        assert!(valid_code("LYN502518"));
+    }
+    #[test]
+    fn validation_does_not_impose_an_order_format() {
+        for code in ["a", "4235978708-ITC", "abc / #42", "Ab  cd", "Đơn 17"] {
+            assert!(valid_code(code));
+        }
+        for code in ["", "   ", "abc\n42", "abc\0"] {
+            assert!(!valid_code(code));
+        }
     }
     #[tokio::test]
-    async fn enlarged_row_restores_a_label_without_overriding_conflicting_codes() {
+    async fn enlarged_header_crop_retains_the_full_value() {
+        let image = image::DynamicImage::new_rgb8(800, 1000);
+        let mut reads = std::collections::VecDeque::from([
+            vec![block("GENERAL INFORMATION", 0.3, 0.4)],
+            vec![block("4235978708-ITC", 0.64, 0.61)],
+        ]);
+        assert_eq!(
+            read_with(image, |_| std::future::ready(Ok(reads
+                .pop_front()
+                .unwrap_or_default())))
+            .await
+            .unwrap()
+            .unwrap(),
+            "4235978708-ITC"
+        );
+    }
+    #[tokio::test]
+    async fn enlarged_row_can_restore_a_missing_legacy_label() {
         let image = image::DynamicImage::new_rgb8(800, 1000);
         let mut reads = std::collections::VecDeque::from([
             vec![block("4244230949", 0.5, 0.2)],
             vec![block("OrderID", 0.2, 0.45)],
         ]);
         assert_eq!(
-            read_with(image.clone(), |_| std::future::ready(Ok(reads
+            read_with(image, |_| std::future::ready(Ok(reads
                 .pop_front()
                 .unwrap_or_default())))
             .await
@@ -233,17 +404,6 @@ mod tests {
             .unwrap(),
             "4244230949"
         );
-        let mut reads = std::collections::VecDeque::from([vec![
-            block("OrderID", 0.1, 0.2),
-            block("4244230949", 0.5, 0.2),
-            block("4245862632", 0.65, 0.2),
-        ]]);
-        assert!(read_with(image, |_| std::future::ready(Ok(reads
-            .pop_front()
-            .unwrap_or_default())))
-        .await
-        .unwrap()
-        .is_err());
     }
     #[tokio::test]
     #[ignore = "requires PACKAGING_SAMPLE_DIR pointing at the four user-provided photos"]

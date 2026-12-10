@@ -125,7 +125,7 @@ describe("ArtworkPage", () => {
     expect(screen.queryByText(/0\.84|84%/)).toBeNull();
 
     await userEvent.click(
-      screen.getByRole("button", { name: "Đúng ảnh đơn này" }),
+      screen.getByRole("button", { name: "Apply" }),
     );
     await waitFor(() =>
       expect(mocks.artworkConfirm).toHaveBeenCalledWith({
@@ -162,7 +162,7 @@ describe("ArtworkPage", () => {
       </AppProviders>,
     );
     expect(await screen.findByText("Ảnh/video gợi ý")).toBeTruthy();
-    const choices = screen.getAllByRole("button", { name: "Đúng ảnh đơn này" });
+    const choices = screen.getAllByRole("button", { name: "Apply" });
     expect(choices).toHaveLength(3);
     expect(screen.getByText("18 điểm khớp")).toBeTruthy();
     expect(screen.getByText("15 điểm khớp")).toBeTruthy();
@@ -191,7 +191,7 @@ describe("ArtworkPage", () => {
     );
     // Only the photo without an answer can be marked wrong.
     await userEvent.click(
-      await screen.findByRole("button", { name: "Nhầm, không phải đơn này" }),
+      await screen.findByRole("button", { name: "Cancel" }),
     );
     await waitFor(() =>
       expect(mocks.artworkReject).toHaveBeenCalledWith({
@@ -285,7 +285,7 @@ describe("ArtworkPage", () => {
     await screen.findByText("4250432992");
     expect(within(reading).getByText("50%")).toBeTruthy();
     await userEvent.click(
-      screen.getByRole("button", { name: "Đúng ảnh đơn này" }),
+      screen.getByRole("button", { name: "Apply" }),
     );
     await waitFor(() =>
       expect(mocks.artworkConfirm).toHaveBeenCalledWith({
@@ -343,7 +343,7 @@ describe("ArtworkPage", () => {
     );
     expect(await screen.findByText(/#1 · “ISAMARIE”/)).toBeTruthy();
     expect(screen.getByText(/Chưa khớp chữ/)).toBeTruthy();
-    const buttons = screen.getAllByRole("button", { name: "Đúng ảnh đơn này" });
+    const buttons = screen.getAllByRole("button", { name: "Apply" });
     expect(buttons).toHaveLength(2);
     const first = buttons[0];
     if (!first) throw new Error("Missing text match confirmation");
@@ -374,7 +374,7 @@ describe("ArtworkPage", () => {
     );
     expect(await screen.findByText(/Chưa khớp chữ/)).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: "Đúng ảnh đơn này" }),
+      screen.getByRole("button", { name: "Apply" }),
     ).toBeTruthy();
   });
 
@@ -564,7 +564,7 @@ describe("ArtworkPage", () => {
     expect(within(progress).getByText("Đang chạy")).toBeTruthy();
     expect(within(progress).queryByText("Tạm dừng")).toBeNull();
   });
-  it("shows geometry-only review files and excludes them from Khớp hết", async () => {
+  it("includes files flagged for review in Khớp hết", async () => {
     const list=await mocks.artworkOrders();
     mocks.artworkOrders.mockResolvedValue({...list,items:[{...list.items[0],words:["NIGHTOWL"],photos:[
       {...photo("safe",1,false),words:["NIGHTOWL"]},
@@ -572,20 +572,20 @@ describe("ArtworkPage", () => {
     ]}]});
     render(<AppProviders client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><ArtworkPage /></AppProviders>);
     expect(await screen.findByText("Hình khớp, cần kiểm tra chữ")).toBeTruthy();
-    expect(screen.getAllByRole("button",{name:"Đúng ảnh đơn này"})).toHaveLength(2);
-    await userEvent.click(screen.getByRole("button",{name:"Khớp hết (1)"}));
-    await waitFor(()=>expect(mocks.artworkConfirmAll).toHaveBeenCalledWith({subBarcode:"SB-1",picks:[{mediaId:"safe",rank:1,similarity:0.84}]}));
+    expect(screen.getAllByRole("button",{name:"Apply"})).toHaveLength(2);
+    await userEvent.click(screen.getByRole("button",{name:"Khớp hết (2)"}));
+    await waitFor(()=>expect(mocks.artworkConfirmAll).toHaveBeenCalledWith({subBarcode:"SB-1",picks:[{mediaId:"safe",rank:1,similarity:0.84},{mediaId:"review",rank:2,similarity:0.84}]}));
   });
 
-  it("keeps every geometry-only file manual when no lettering is verified", async () => {
+  it("confirms nothing by itself when every file needs review", async () => {
     const list=await mocks.artworkOrders();
     mocks.artworkOrders.mockResolvedValue({...list,items:[{...list.items[0],words:["NIGHTOWL"],photos:[1,2,3].map((rank)=>({...photo(`review-${rank}`,rank,false),needsReview:true,detailMatches:30}))}]});
     render(<AppProviders client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><ArtworkPage /></AppProviders>);
     expect(await screen.findAllByText("Hình khớp, cần kiểm tra chữ")).toHaveLength(3);
-    expect(screen.queryByRole("button",{name:/Khớp hết/})).toBeNull();
+    expect(screen.getByRole("button",{name:"Khớp hết (3)"})).toHaveProperty("disabled",false);
     expect(mocks.artworkConfirmAll).not.toHaveBeenCalled();
     expect(mocks.artworkConfirm).not.toHaveBeenCalled();
-    expect(screen.getAllByRole("button",{name:"Đúng ảnh đơn này"})).toHaveLength(3);
+    expect(screen.getAllByRole("button",{name:"Apply"})).toHaveLength(3);
   });
 
 });

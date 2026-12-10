@@ -143,17 +143,12 @@ pub async fn artwork_orders(
     let cache = &state.paths.artwork_cache_dir;
     let matching = Matching::load_with_details(&state.db, cache).await?;
     let total = i64::try_from(matching.orders.len()).unwrap_or(i64::MAX);
-    let mut matches: Vec<_> = matching
+    // Choosing a media must not move its order, so choices play no part in the sorting.
+    let matches: Vec<_> = matching
         .orders
         .iter()
         .map(|order| (order, matching.display_candidates(order)))
         .collect();
-    // A manually chosen order remains above suggestion-only cards, including retained orders.
-    matches.sort_by_key(|(_, ranked)| {
-        !ranked
-            .iter()
-            .any(|(r, _)| r.media.info.confirmed_sub_barcode.is_some())
-    });
     let page = service::matched_first(
         matches,
         |(_, ranked)| ranked.is_empty(),

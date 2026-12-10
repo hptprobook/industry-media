@@ -372,6 +372,10 @@ pub async fn finish(state: &AppState, scanned: &BTreeSet<String>) -> AppResult<(
             set_phase("stopped", None);
             return Ok(());
         }
+        if upload::cancel::requested(&pw) {
+            update(|s| s.finished_orders += 1);
+            continue;
+        }
         update(|s| {
             s.phase = "uploading".into();
             s.current_order = Some(pw.clone());

@@ -1,4 +1,4 @@
-//! OrderID-based packaging-photo workflow, independent of artwork and Media completion.
+//! Label-layout packaging-photo workflow, independent of artwork and Media completion.
 pub mod order_id;
 pub mod store;
 #[cfg(test)]
@@ -8,6 +8,7 @@ use crate::core::{AppError, AppResult, AppState};
 use crate::industry::token::AccessToken;
 use crate::industry::{session, HttpIndustryClient};
 use crate::jobs::{self, Category, Job, JobHandler, NewJob, Outcome, Progress};
+use crate::telegram::library::{self, Deleted, Dirs};
 use async_trait::async_trait;
 use serde::Serialize;
 use std::sync::Mutex;
@@ -16,6 +17,68 @@ use tauri::Manager;
 
 pub static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static STATUS: Mutex<Option<Status>> = Mutex::new(None);
+static QUEUE: Mutex<Vec<Queued>> = Mutex::new(Vec::new());
+static SENDING: Mutex<Option<String>> = Mutex::new(None);
+/// Held while a photo is taken for sending or cancelled, so only one of the two can happen.
+pub static CLAIM: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A photo uploaded by hand that Industry has not answered for yet.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Queued {
+    pub media_id: String,
+    pub album_key: String,
+    pub order_code: String,
+    pub sending: bool,
+}
+
+pub fn queue() -> Vec<Queued> {
+    let mut items = QUEUE.lock().unwrap().clone();
+    for item in &mut items {
+        item.sending = is_sending(&item.media_id);
+    }
+    items
+}
+
+/// Refuses the whole selection when any photo of it is already waiting.
+pub fn enqueue(items: Vec<Queued>) -> bool {
+    let mut queue = QUEUE.lock().unwrap();
+    if items
+        .iter()
+        .any(|new| queue.iter().any(|q| q.media_id == new.media_id))
+    {
+        return false;
+    }
+    queue.extend(items);
+    true
+}
+
+pub fn dequeue(media_id: &str) {
+    QUEUE.lock().unwrap().retain(|q| q.media_id != media_id);
+}
+
+pub fn is_queued(media_id: &str) -> bool {
+    QUEUE.lock().unwrap().iter().any(|q| q.media_id == media_id)
+}
+
+pub fn is_sending(media_id: &str) -> bool {
+    SENDING.lock().unwrap().as_deref() == Some(media_id)
+}
+
+/// Marks the photo on its way to Industry, which is too late to cancel. Take it while holding
+/// `CLAIM` and the shared upload lock.
+pub struct Sending;
+impl Sending {
+    pub fn start(media_id: &str) -> Self {
+        *SENDING.lock().unwrap() = Some(media_id.into());
+        Self
+    }
+}
+impl Drop for Sending {
+    fn drop(&mut self) {
+        *SENDING.lock().unwrap() = None;
+    }
+}
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
@@ -61,6 +124,38 @@ pub async fn connection(state: &AppState) -> AppResult<(String, HttpIndustryClie
     Ok((base, client, token))
 }
 
+/// Removes the local copy of every photo Industry has confirmed. The Telegram message stays.
+pub async fn delete_uploaded(db: &sqlx::SqlitePool, dirs: &Dirs<'_>) -> AppResult<Deleted> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT p.media_id FROM packaging_results p JOIN telegram_media m ON m.id=p.media_id
+         WHERE p.state='uploaded' AND m.download_status='completed'",
+    )
+    .fetch_all(db)
+    .await?;
+    library::delete_uploaded(db, dirs, &ids).await
+}
+
+/// A failed cleanup never turns a finished upload into an error; the next check retries it.
+pub async fn cleanup(state: &AppState) {
+    let thumbnail =
+        |id: &str| crate::artwork::sync::media_thumb_path(&state.paths.artwork_cache_dir, id);
+    let dirs = Dirs {
+        media: &state.paths.media_original_dir,
+        thumbnail: &thumbnail,
+    };
+    match delete_uploaded(&state.db, &dirs).await {
+        Ok(removed) => {
+            if removed.failed > 0 {
+                tracing::warn!(
+                    failed = removed.failed,
+                    "packaging cleanup will retry on next check"
+                );
+            }
+        }
+        Err(e) => tracing::warn!(code = e.code(), "cannot clean up uploaded packaging photos"),
+    }
+}
+
 pub async fn request(db: &sqlx::SqlitePool) -> AppResult<bool> {
     let mut tx = db.begin().await?;
     let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM jobs WHERE type='packaging.scan' AND state IN ('pending','running'))")
@@ -72,7 +167,7 @@ pub async fn request(db: &sqlx::SqlitePool) -> AppResult<bool> {
     let job = NewJob {
         category: Category::Upload,
         job_type: "packaging.scan",
-        label: "Quét OrderID và upload ảnh đóng gói".into(),
+        label: "Quét mã đơn và upload ảnh đóng gói".into(),
         payload: serde_json::json!({}),
         partition_key: None,
         priority: 0,
@@ -181,11 +276,11 @@ async fn pass(state: &AppState, progress: &Progress) -> AppResult<Outcome> {
             {
                 break;
             }
-            let Some(code) = photo.code() else {
+            if photo.code().is_none() {
                 update(|s| s.held += 1);
                 continue;
-            };
-            if photo.last_attempt_ms > jobs::now_ms() - 120_000 {
+            }
+            if photo.last_attempt_ms > jobs::now_ms() - 60_000 {
                 continue;
             }
             let _upload = crate::commands::upload::UPLOADING.lock().await;
@@ -198,6 +293,14 @@ async fn pass(state: &AppState, progress: &Progress) -> AppResult<Outcome> {
             {
                 break;
             }
+            let _sending = {
+                let _claim = CLAIM.lock().await;
+                Sending::start(&photo.media_id)
+            };
+            // What the user did since the scan wins: skipped, uploaded or given another code.
+            let Some(code) = store::code_to_send(&state.db, &photo.media_id).await? else {
+                continue;
+            };
             let result = crate::upload::packaging::send(
                 &state.db,
                 &state.paths.media_original_dir,
@@ -206,11 +309,14 @@ async fn pass(state: &AppState, progress: &Progress) -> AppResult<Outcome> {
                 &base,
                 account,
                 &photo.media_id,
-                code,
+                &code,
             )
             .await;
             match result {
-                Ok(_) => update(|s| s.uploaded += 1),
+                Ok(_) => {
+                    update(|s| s.uploaded += 1);
+                    cleanup(state).await;
+                }
                 Err(error) => {
                     if let AppError::Industry(ref e) = error {
                         session::on_api_error(state.secrets.as_ref(), e);
@@ -254,6 +360,10 @@ impl JobHandler for Handler {
         }
     }
     async fn schedule(&self) {
+        // Also covers deletions that failed earlier and photos uploaded by an older version.
+        if let Some(state) = self.app.try_state::<AppState>() {
+            cleanup(&state).await;
+        }
         if crate::config::store::load_or_init(&self.config_file)
             .is_ok_and(|c| c.packaging_auto_upload_enabled && !c.dry_run)
         {

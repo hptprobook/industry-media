@@ -134,3 +134,58 @@ pub async fn library_delete(state: State<'_, AppState>, ids: Vec<String>) -> App
     .await?;
     Ok(result)
 }
+
+/// Binary IPC keeps selected image bytes out of JSON; the window never submits a disk path.
+#[tauri::command]
+pub async fn library_import(
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> AppResult<library::import::Imported> {
+    static IMPORTS: Semaphore = Semaphore::const_new(1);
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) if bytes.len() <= library::import::MAX_IMAGE_BYTES => {
+            bytes
+        }
+        _ => {
+            return Err(AppError::Validation(
+                "Chọn ảnh có dung lượng tối đa 20 MB".into(),
+            ))
+        }
+    };
+    let encoded_name = request
+        .headers()
+        .get("x-file-name")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| AppError::Validation("Thiếu tên ảnh".into()))?;
+    let query = format!("name={encoded_name}");
+    let name = url::form_urlencoded::parse(query.as_bytes())
+        .next()
+        .map(|(_, name)| name.into_owned())
+        .unwrap_or_default();
+    let _permit = IMPORTS
+        .acquire()
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let imported = library::import::image(
+        &state.db,
+        &state.paths.media_original_dir,
+        &name,
+        bytes.clone(),
+    )
+    .await?;
+    if let Err(error) = audit::record(
+        &state.db,
+        Actor::User,
+        "media.imported",
+        Some(&imported.media_id),
+        None,
+    )
+    .await
+    {
+        tracing::warn!(
+            code = error.code(),
+            "cannot record local image import audit"
+        );
+    }
+    Ok(imported)
+}

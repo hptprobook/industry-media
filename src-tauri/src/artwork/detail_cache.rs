@@ -612,7 +612,22 @@ mod tests {
             .unwrap()
             .remove(0);
         let model = Arc::new(Extractor::new().unwrap());
+        let report = PathBuf::from(std::env::var("PAIR_REPORT").unwrap());
+        let views_dir = report.with_extension("views");
+        std::fs::create_dir_all(&views_dir).unwrap();
+        for (name, image) in [("artwork", &art), ("photo", &media)] {
+            if let Some((subject, bounds)) = cutout::matching_subject(image) {
+                println!("{name} matching_subject {bounds:?}");
+                subject
+                    .save(views_dir.join(format!("{name}-subject.png")))
+                    .unwrap();
+            }
+        }
         let production = cutout::artwork_views(art.clone());
+        for (i, view) in production.iter().enumerate() {
+            view.save(views_dir.join(format!("artwork-{i}.png")))
+                .unwrap();
+        }
         let names = [
             "whole",
             "design_view",
@@ -696,6 +711,73 @@ mod tests {
         )
         .unwrap();
         println!("{report}");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ARTWORK_SAMPLE, MEDIA_SAMPLE, NEGATIVE_SAMPLES; real unframed product regression"]
+    async fn unframed_product_matches_fresh_and_cached_artwork_and_rejects_unrelated_photos() {
+        let art_path = PathBuf::from(std::env::var("ARTWORK_SAMPLE").unwrap());
+        let media_path = PathBuf::from(std::env::var("MEDIA_SAMPLE").unwrap());
+        let art = frames::decode(&std::fs::read(&art_path).unwrap()).unwrap();
+        assert!(
+            cutout::matching_subject(&art).is_none(),
+            "an unframed product is not mounting hardware"
+        );
+        let extractor = Arc::new(Extractor::new().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        tokio::fs::create_dir_all(root(dir.path())).await.unwrap();
+        let a = features(
+            extractor.clone(),
+            dir.path(),
+            "art:unframed",
+            &art_path,
+            "image/jpeg",
+        )
+        .await
+        .unwrap();
+        let cached = features(
+            extractor.clone(),
+            dir.path(),
+            "art:unframed",
+            &art_path,
+            "image/jpeg",
+        )
+        .await
+        .unwrap();
+        let b = features(
+            extractor.clone(),
+            dir.path(),
+            "media:positive",
+            &media_path,
+            "image/jpeg",
+        )
+        .await
+        .unwrap();
+        let evidence = local_features::compare_views(&a, &b).unwrap();
+        println!("unframed fresh {evidence:?}");
+        assert!(evidence.verified());
+        assert!(local_features::compare_views(&cached, &b)
+            .unwrap()
+            .verified());
+        let negatives: Vec<String> = serde_json::from_slice(
+            &std::fs::read(std::env::var("NEGATIVE_SAMPLES").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(!negatives.is_empty());
+        for (i, path) in negatives.iter().enumerate() {
+            let negative = features(
+                extractor.clone(),
+                dir.path(),
+                &format!("media:negative-{i}"),
+                Path::new(path),
+                "image/jpeg",
+            )
+            .await
+            .unwrap();
+            let evidence = local_features::compare_views(&a, &negative).unwrap();
+            println!("unrelated {i} {evidence:?}");
+            assert!(!evidence.verified(), "unrelated photo {path}");
+        }
     }
 
     #[tokio::test]

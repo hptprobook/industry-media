@@ -142,6 +142,29 @@ pub async fn scan_result(db: &SqlitePool, id: &str, result: Result<String, &str>
     Ok(())
 }
 
+/// The code to send a photo with, or nothing once it was skipped or uploaded.
+pub async fn code_to_send(db: &SqlitePool, id: &str) -> AppResult<Option<String>> {
+    let code: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT COALESCE(manual_code,detected_code) FROM packaging_results
+         WHERE media_id=? AND state<>'uploaded' AND ignored=0",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    Ok(code.flatten())
+}
+
+/// The order an uploaded photo went to.
+pub async fn uploaded_code(db: &SqlitePool, id: &str) -> AppResult<Option<String>> {
+    let code: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT uploaded_code FROM packaging_results WHERE media_id=? AND state='uploaded'",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    Ok(code.flatten())
+}
+
 pub async fn hold(db: &SqlitePool, id: &str, reason: &str) -> AppResult<()> {
     sqlx::query("UPDATE packaging_results SET state='review',reason=?,last_attempt_ms=? WHERE media_id=? AND state<>'uploaded' AND ignored=0")
         .bind(reason).bind(crate::jobs::now_ms()).bind(id).execute(db).await?;

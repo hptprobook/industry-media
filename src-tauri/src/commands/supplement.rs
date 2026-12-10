@@ -36,20 +36,13 @@ pub async fn supplement_check(state: State<'_, AppState>, input: Input) -> AppRe
 }
 #[tauri::command]
 pub async fn supplement_upload(state: State<'_, AppState>, input: Input) -> AppResult<Outcome> {
-    let _pipeline = crate::artwork::automation::PIPELINE
-        .try_lock()
-        .map_err(|_| {
-            AppError::Validation(
-                "Đang quét hoặc chạy tự động; đợi lượt này hoàn tất trước khi bổ sung".into(),
-            )
-        })?;
+    // May run beside automatic: the reservation in `supplement::send` keeps these files out of it.
     let _upload = super::upload::UPLOADING.lock().await;
     {
         let config = state.config.read().await;
-        if config.dry_run || config.auto_upload_enabled {
+        if config.dry_run {
             return Err(AppError::Validation(
-                "Tắt tự động Media và chế độ chỉ kiểm tra (dry-run) trước khi upload bổ sung"
-                    .into(),
+                "Tắt chế độ chỉ kiểm tra (dry-run) trước khi upload bổ sung".into(),
             ));
         }
     }
@@ -58,7 +51,6 @@ pub async fn supplement_upload(state: State<'_, AppState>, input: Input) -> AppR
     let guard = || async {
         let config = state.config.read().await;
         !config.dry_run
-            && !config.auto_upload_enabled
             && state
                 .telegram
                 .active()

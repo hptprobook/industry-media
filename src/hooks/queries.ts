@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { backend } from "../services/backend";
+import { backend, BackendError, toBackendError } from "../services/backend";
 import type {
   ConfigUpdate,
   SupplementInput,
@@ -387,6 +387,8 @@ export function useUploadOrder() {
   });
 }
 
+export const useUploadCancel = () => useMutation({ mutationFn: (pwOrderId: string) => backend.uploadCancel(pwOrderId) });
+
 // ---------- Albums ----------
 
 /** Polled only while a shown album is still downloading; the answer is heavy. */
@@ -428,6 +430,28 @@ export const useLibraryThumbnail = (mediaId: string) =>
     staleTime: Infinity,
   });
 
+export function useLibraryImport() {
+  const qc = useQueryClient();
+  return useMutation({
+    retry: false,
+    mutationFn: async (files: File[]) => {
+      const result: { imported: number; failed: { name: string; reason: string }[] } = { imported: 0, failed: [] };
+      if (files.length > 100) throw new BackendError("VALIDATION", "Chọn tối đa 100 ảnh mỗi lần");
+      for (const file of files) {
+        try {
+          if (file.size === 0 || file.size > 20 * 1024 * 1024) throw new BackendError("VALIDATION", "Ảnh phải có dung lượng từ 1 byte đến 20 MB");
+          await backend.libraryImport(file);
+          result.imported += 1;
+        } catch (error) {
+          result.failed.push({ name: file.name, reason: toBackendError(error).message });
+        }
+      }
+      return result;
+    },
+    onSettled: () => Promise.all(["library", "albums", "artwork"].map((key) => qc.invalidateQueries({ queryKey: [key] }))),
+  });
+}
+
 export function useLibraryDelete() {
   const qc = useQueryClient();
   return useMutation({
@@ -453,7 +477,8 @@ export function useResendApproval() {
 export const usePackagingAlbums = (filter: string, page: number) => useQuery({
   queryKey: ["packaging", filter, page],
   queryFn: () => backend.packagingList(filter, 10, (page - 1) * 10),
-  refetchInterval: 3_000,
+  // Faster while something can still be cancelled.
+  refetchInterval: (query) => (query.state.data?.queue?.length ? 1_000 : 3_000),
   retry: false,
 });
 export function usePackagingScan() {

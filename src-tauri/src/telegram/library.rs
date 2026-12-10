@@ -3,6 +3,8 @@
 //! Deleting removes the files on this machine only; nothing is sent to Telegram. The media row
 //! stays, marked [`DELETED`], so a later history sync does not download the same message again.
 
+pub mod import;
+
 use std::path::Path;
 
 use serde::Serialize;

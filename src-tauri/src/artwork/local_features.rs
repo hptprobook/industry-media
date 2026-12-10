@@ -6,7 +6,8 @@ use imageproc::geometric_transformations::Projection;
 use rten::{Model, ValueView};
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: &str = "xfeat-lg-v10-silver-subject-512px-192pts-fixed6-conf01-consensus-hull1";
+pub const VERSION: &str =
+    "xfeat-lg-v12-upright-bracket-refs-512px-192pts-fixed6-conf01-consensus-hull1";
 pub const SHORTLIST: usize = 20;
 const POINTS: usize = 192;
 

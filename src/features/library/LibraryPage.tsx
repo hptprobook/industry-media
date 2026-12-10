@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   App,
   Button,
@@ -12,12 +12,13 @@ import {
   Tag,
   Typography,
 } from "antd";
-import { DeleteOutlined } from "@ant-design/icons";
+import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
 import { QueryError } from "../../components/QueryError";
 import { MediaPreview } from "../../components/MediaPreview";
 import {
   useLibrary,
   useLibraryDelete,
+  useLibraryImport,
   useLibraryThumbnail,
 } from "../../hooks/queries";
 import { backend, toBackendError } from "../../services/backend";
@@ -43,6 +44,21 @@ export function LibraryPage() {
     offset: (page - 1) * pageSize,
   });
   const remove = useLibraryDelete();
+  const add = useLibraryImport();
+  const picker = useRef<HTMLInputElement>(null);
+  const importImages = (files: File[]) => {
+    if (files.length === 0) return;
+    add.mutate(files, {
+      onSuccess: (result) => {
+        if (result.imported > 0) {
+          setKind("image");
+          setPage(1);
+          setSelected(new Set());
+          void message.success(`Đã thêm ${result.imported} ảnh từ máy`);
+        }
+      },
+    });
+  };
   const items = library.data?.items ?? [];
   const total = library.data?.total ?? 0;
 
@@ -103,6 +119,16 @@ export function LibraryPage() {
       <Card className="library-toolbar">
         <Flex vertical gap={12}>
           <Flex gap={12} wrap align="center">
+            <input ref={picker} type="file" multiple accept="image/jpeg,image/png,image/webp,image/tiff,.jpg,.jpeg,.png,.webp,.tif,.tiff"
+              aria-label="Chọn ảnh từ máy" hidden disabled={add.isPending}
+              onChange={(event) => {
+                const files = Array.from(event.currentTarget.files ?? []);
+                event.currentTarget.value = "";
+                importImages(files);
+              }} />
+            <Button type="primary" icon={<PlusOutlined />} loading={add.isPending} onClick={() => picker.current?.click()}>
+              Thêm ảnh từ máy
+            </Button>
             <Segmented<LibraryKind>
               options={KINDS}
               value={kind}
@@ -116,6 +142,7 @@ export function LibraryPage() {
               {total} file · {formatBytes(library.data?.totalBytes ?? 0)}
             </Typography.Text>
           </Flex>
+          <Typography.Text type="secondary">Chọn tối đa 100 ảnh JPEG, PNG, WebP hoặc TIFF, mỗi ảnh tối đa 20 MB. App lưu bản sao; file gốc trên máy vẫn được giữ.</Typography.Text>
           <Flex gap={12} wrap align="center">
             <Checkbox
               checked={pageIds.length > 0 && pageSelected === pageIds.length}
@@ -147,6 +174,11 @@ export function LibraryPage() {
           </Flex>
         </Flex>
       </Card>
+      {add.error && <QueryError error={add.error} title="Không thêm được ảnh" />}
+      {add.data && add.data.failed.length > 0 && <Card size="small">
+        <Typography.Text type="warning">Không thêm được {add.data.failed.length} ảnh:</Typography.Text>
+        {add.data.failed.map((file, index) => <div key={index}>{file.name}: {file.reason}</div>)}
+      </Card>}
       {library.error && (
         <QueryError
           error={library.error}
