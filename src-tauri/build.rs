@@ -68,6 +68,7 @@ const COMMANDS: &[&str] = &[
     "packaging_set_step",
     "packaging_upload",
     "packaging_set_ignored",
+    "packaging_read_region",
     "telegram_set_chat_workflow",
 ];
 

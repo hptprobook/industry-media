@@ -1,62 +1,106 @@
-import { useRef, useState, type PointerEvent } from "react";
-import { Flex, Modal, Segmented, Spin, Typography } from "antd";
+import { useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { Button, Flex, Modal, Segmented, Spin, Typography } from "antd";
 import { useLibraryThumbnail, usePackagingReadRegion } from "../../hooks/queries";
 import { QueryError } from "../../components/QueryError";
-import type { PackagingRegion } from "../../types/api";
+import type { PackagingPoint } from "../../types/api";
 
-type Point = { x: number; y: number };
+/** Corners go top-left, top-right, bottom-right, bottom-left; side i runs from corner i to the next. */
+type Quad = PackagingPoint[];
+type Drag = { part: string; from: PackagingPoint; quad: Quad | null };
 
-const between = (a: Point, b: Point): PackagingRegion => ({
-  x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y),
-});
+const within = (value: number, low = 0, high = 1) => Math.min(high, Math.max(low, value));
 const percent = (value: number) => `${value * 100}%`;
+const rectangle = (a: PackagingPoint, b: PackagingPoint): Quad => {
+  const left = Math.min(a.x, b.x), right = Math.max(a.x, b.x), top = Math.min(a.y, b.y), bottom = Math.max(a.y, b.y);
+  return [{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }];
+};
+/** A new box from a drag, or the old one with a corner, a side or the whole of it moved. */
+function dragged({ part, from, quad }: Drag, to: PackagingPoint): Quad {
+  if (!quad || part === "new") return rectangle(from, to);
+  const index = Number(part.slice(-1));
+  const moving = part === "move" ? [0, 1, 2, 3] : part.startsWith("side") ? [index, (index + 1) % 4] : [index];
+  // The moved corners stop together at the edge of the photo, so the shape is kept.
+  const points = quad.filter((_, i) => moving.includes(i));
+  const dx = within(to.x - from.x, -Math.min(...points.map((p) => p.x)), 1 - Math.max(...points.map((p) => p.x)));
+  const dy = within(to.y - from.y, -Math.min(...points.map((p) => p.y)), 1 - Math.max(...points.map((p) => p.y)));
+  return quad.map((point, i) => moving.includes(i) ? { x: point.x + dx, y: point.y + dy } : point);
+}
 
-/** The photo enlarged: drag a box around the order code and the text in it is read. */
+const handle = (x: number, y: number, round: boolean): CSSProperties => ({
+  position: "absolute", left: percent(x), top: percent(y), width: round ? 16 : 10, height: round ? 16 : 10,
+  transform: "translate(-50%, -50%)", borderRadius: round ? "50%" : 2, background: "#fff", border: "2px solid #1677ff", cursor: "grab",
+});
+
+/** The photo enlarged: box the order code, adjust the box, then press Enter to read the text in it. */
 export function RegionReader({ mediaId, onRead, onClose }: { mediaId: string; onRead: (text: string) => void; onClose: () => void }) {
   const picture = useLibraryThumbnail(mediaId).data;
   const read = usePackagingReadRegion();
   const [zoom, setZoom] = useState(1);
-  const [box, setBox] = useState<PackagingRegion | null>(null);
-  const start = useRef<Point | null>(null);
-  const at = (event: PointerEvent<HTMLDivElement>): Point => {
+  const [quad, setQuad] = useState<Quad | null>(null);
+  const drag = useRef<Drag | null>(null);
+  const at = (event: PointerEvent<HTMLDivElement>): PackagingPoint => {
     const frame = event.currentTarget.getBoundingClientRect();
-    const within = (value: number) => Math.min(1, Math.max(0, value));
     return { x: within((event.clientX - frame.left) / frame.width), y: within((event.clientY - frame.top) / frame.height) };
   };
-  const finish = (event: PointerEvent<HTMLDivElement>) => {
-    if (!start.current) return;
-    const region = between(start.current, at(event));
-    start.current = null;
-    // A plain click is not a box.
-    if (region.width < 0.01 || region.height < 0.005) { setBox(null); return; }
-    setBox(region);
-    read.mutate({ mediaId, region }, { onSuccess: (text) => { onRead(text); onClose(); } });
+  const scan = () => {
+    if (!quad || read.isPending) return;
+    read.mutate({ mediaId, corners: quad }, { onSuccess: (text) => { onRead(text); onClose(); } });
   };
-  return <Modal open title="Khoanh mã đơn" footer={null} width="90vw" style={{ top: 24 }} onCancel={onClose}>
+  const start = (event: PointerEvent<HTMLDivElement>) => {
+    if (read.isPending) return;
+    event.preventDefault();
+    // Focus follows the box, so Enter reads it.
+    event.currentTarget.focus();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    const part = (event.target as Element).getAttribute("data-part");
+    drag.current = { part: part ?? "new", from: at(event), quad };
+  };
+  const move = (event: PointerEvent<HTMLDivElement>) => {
+    const current = drag.current;
+    // A new box appears once the pointer has really moved, so a click keeps the old one.
+    if (current && (current.part !== "new" || isBox(dragged(current, at(event))))) setQuad(dragged(current, at(event)));
+  };
+  const finish = (event: PointerEvent<HTMLDivElement>) => {
+    move(event);
+    drag.current = null;
+  };
+  const key = (event: KeyboardEvent) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    scan();
+  };
+  return <Modal open title="Khoanh mã đơn" width="90vw" style={{ top: 24 }} onCancel={onClose}
+    footer={<Button type="primary" disabled={!quad} loading={read.isPending} onClick={scan}>Quét (Enter)</Button>}>
     <Flex vertical gap={8}>
       <Flex align="center" justify="space-between" gap={12} wrap>
-        <Typography.Text type="secondary">Kéo chuột thành khung quanh mã đơn, thả ra để đọc.</Typography.Text>
+        <Typography.Text type="secondary">Kéo chuột quanh mã. Kéo góc tròn để chỉnh nghiêng, ô vuông để nới cạnh, kéo giữa khung để dời. Nhấn Enter để quét.</Typography.Text>
         <Segmented aria-label="Phóng to" value={zoom} onChange={setZoom} options={[1, 2, 3].map((value) => ({ value, label: `${value}×` }))} />
       </Flex>
       {read.error && <QueryError error={read.error} title="Chưa đọc được mã" />}
       <Spin spinning={read.isPending}>
-        <div style={{ maxHeight: "70vh", overflow: "auto" }}>
-          {picture ? <div data-testid="region-frame" style={{ position: "relative", width: percent(zoom), cursor: "crosshair", userSelect: "none", touchAction: "none" }}
-            onPointerDown={(event) => {
-              if (read.isPending) return;
-              event.preventDefault();
-              event.currentTarget.setPointerCapture?.(event.pointerId);
-              start.current = at(event);
-              setBox(null);
-            }}
-            onPointerMove={(event) => { if (start.current) setBox(between(start.current, at(event))); }}
-            onPointerUp={finish}>
+        <div style={{ maxHeight: "65vh", overflow: "auto" }}>
+          {picture ? <div data-testid="region-frame" tabIndex={-1} onKeyDown={key} onPointerDown={start} onPointerMove={move} onPointerUp={finish}
+            style={{ position: "relative", width: percent(zoom), cursor: "crosshair", userSelect: "none", touchAction: "none", outline: "none" }}>
             <img src={picture} alt="Ảnh cần đọc mã" draggable={false} style={{ display: "block", width: "100%" }} />
-            {box && <div style={{ position: "absolute", left: percent(box.x), top: percent(box.y), width: percent(box.width), height: percent(box.height),
-              border: "2px solid #1677ff", background: "rgba(22, 119, 255, 0.15)", pointerEvents: "none" }} />}
+            {quad && <>
+              <svg viewBox="0 0 1 1" preserveAspectRatio="none" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
+                <polygon data-part="move" points={quad.map((p) => `${p.x},${p.y}`).join(" ")} fill="rgba(22, 119, 255, 0.15)" stroke="#1677ff" strokeWidth={2}
+                  vectorEffect="non-scaling-stroke" style={{ pointerEvents: "auto", cursor: "move" }} />
+              </svg>
+              {quad.map((point, i) => {
+                const next = quad[(i + 1) % quad.length] ?? point;
+                return <div key={`side${i}`} data-part={`side${i}`} style={handle((point.x + next.x) / 2, (point.y + next.y) / 2, false)} />;
+              })}
+              {quad.map((point, i) => <div key={`corner${i}`} data-part={`corner${i}`} data-testid={`corner${i}`} style={handle(point.x, point.y, true)} />)}
+            </>}
           </div> : <Spin aria-label="Đang tải ảnh" />}
         </div>
       </Spin>
     </Flex>
   </Modal>;
+}
+
+/** Whether a drag covered enough of the photo to be a box. */
+function isBox([topLeft, , bottomRight]: Quad) {
+  return !!topLeft && !!bottomRight && bottomRight.x - topLeft.x >= 0.01 && bottomRight.y - topLeft.y >= 0.005;
 }

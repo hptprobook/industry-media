@@ -287,7 +287,7 @@ pub struct IgnoreInput {
 #[serde(rename_all = "camelCase")]
 pub struct RegionInput {
     pub media_id: String,
-    pub region: packaging::order_id::Region,
+    pub corners: [packaging::order_id::Corner; 4],
 }
 
 /// Reads the part of a photo the user boxed. Nothing is saved: the user checks the text first.
@@ -303,11 +303,13 @@ pub async fn packaging_read_region(
     let bytes = tokio::fs::read(path).await?;
     let part = tokio::task::spawn_blocking(move || {
         let image = crate::artwork::frames::decode(&bytes)?;
-        packaging::order_id::crop(&image, input.region)
+        packaging::order_id::crop(&image, input.corners)
     })
     .await
     .map_err(|e| AppError::Internal(e.to_string()))?
-    .ok_or_else(|| AppError::Validation("Vùng khoanh quá nhỏ hoặc không đọc được ảnh".into()))?;
+    .ok_or_else(|| {
+        AppError::Validation("Khung quá nhỏ, bị bắt chéo hoặc không đọc được ảnh".into())
+    })?;
     let blocks = crate::artwork::ocr::read_blocks(part)
         .await
         .map_err(|_| AppError::Validation("OCR không đọc được ảnh".into()))?;

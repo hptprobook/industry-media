@@ -10,6 +10,9 @@ import { RegionReader } from "./RegionReader";
 import { useNavigate } from "../../app/navigation";
 import type { PackagingAlbum, PackagingOverview, PackagingPhoto, PackagingQueued, PackagingStep } from "../../types/api";
 
+// An icon button is as wide as it is tall and is not squeezed by the field beside it.
+const iconButton = { width: 36, height: 36, flex: "none", borderRadius: 0 };
+
 const phases: Record<string, string> = { scanning: "Đang đọc mã đơn", uploading: "Đang upload", waiting: "Chờ tải ảnh", stopped: "Đã dừng", done: "Xong lượt", error: "Có lỗi" };
 
 export function PackagingPage() {
@@ -54,10 +57,11 @@ export function PackagingPage() {
     {step.error && <QueryError error={step.error} title="Không bắt đầu/dừng được" />}
     {scan.error && <QueryError error={scan.error} title="Không xếp được lượt quét" />}
     {queue.length > 0 && <ManualQueue items={queue} />}
-    {photos.length > 0 && <MediaGallery title="Ảnh đóng gói" items={photos.map(({ photo }) => photo)}><Flex gap={12} wrap>
+    {photos.length > 0 && <MediaGallery title="Ảnh đóng gói" items={photos.map(({ photo }) => photo)}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 12, alignItems: "start" }}>
       {photos.map(({ album, photo }) => <PhotoCard key={photo.mediaId} album={album} photo={photo}
         queued={queue.find((q) => q.mediaId === photo.mediaId)} onChanged={() => setPage(1)} />)}
-    </Flex></MediaGallery>}
+    </div></MediaGallery>}
     {list.data?.albums.items.length === 0 && <Empty description={monitor.data && groups === 0 ? "Chưa chọn group đóng gói" : "Không có ảnh"} />}
     {(list.data?.albums.total ?? 0) > 10 && <Pagination current={page} pageSize={10} total={list.data?.albums.total ?? 0} showSizeChanger={false} onChange={setPage} />}
   </Flex>;
@@ -70,55 +74,57 @@ function Controls({ overview, uploading, ready, busy, rescanning, onStep, onUplo
 }) {
   const { status, counts, downloading, scanning } = overview;
   const all = (running: boolean) => { onStep("download", running); onStep("scan", running); onUpload(running); };
-  return <Card size="small" role="region" aria-label="Điều khiển" title="Điều khiển" extra={<Flex gap={8}>
+  return <Card size="small" role="region" aria-label="Điều khiển" title="Điều khiển" styles={{ header: { paddingBlock: 10 } }} extra={<Flex gap={8}>
     <Button type="primary" icon={<CaretRightOutlined />} disabled={busy || !ready || (downloading && scanning && uploading)} onClick={() => all(true)}>Chạy tất cả</Button>
     <Button danger icon={<PauseOutlined />} disabled={busy || (!downloading && !scanning && !uploading)} onClick={() => all(false)}>Dừng tất cả</Button>
   </Flex>}>
-    <Flex vertical gap={12}>
-      <StepRow title="1. Tải ảnh Telegram" action="tải ảnh" running={downloading} disabled={busy} waiting={`Chờ tải: ${counts.toDownload} ảnh`}
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
+      <Step title="1. Tải ảnh Telegram" action="tải ảnh" running={downloading} disabled={busy} waiting={`Chờ tải: ${counts.toDownload} ảnh`}
         onToggle={(running) => onStep("download", running)} />
-      <StepRow title="2. Quét mã" action="quét mã" running={scanning} disabled={busy} waiting={`Chờ quét: ${counts.toScan} ảnh`}
+      <Step title="2. Quét mã" action="quét mã" running={scanning} disabled={busy} waiting={`Chờ quét: ${counts.toScan} ảnh`}
         onToggle={(running) => onStep("scan", running)}
-        extra={<Button icon={<ReloadOutlined />} loading={rescanning} disabled={status.running} onClick={onRescan}>Quét lại</Button>}>
+        extra={<Button size="small" type="link" style={{ padding: 0 }} icon={<ReloadOutlined />} loading={rescanning} disabled={status.running} onClick={onRescan}>Quét lại</Button>}>
         {status.total > 0 && <ProgressRow label="Quét mã" done={status.scanned} total={status.total} running={status.running && scanning} />}
-      </StepRow>
-      <StepRow title="3. Upload" action="upload" running={uploading} disabled={busy || (!uploading && !ready)} waiting={`Chờ upload: ${counts.toUpload} ảnh`}
+      </Step>
+      <Step title="3. Upload" action="upload" running={uploading} disabled={busy || (!uploading && !ready)} waiting={`Chờ upload: ${counts.toUpload} ảnh`}
         onToggle={onUpload}>
         {status.ready > 0 && <ProgressRow label="Upload" done={status.uploaded} failed={status.failed} total={status.ready} running={status.running && uploading} />}
-      </StepRow>
-    </Flex>
+      </Step>
+    </div>
   </Card>;
 }
 
-function StepRow({ title, action, running, disabled, waiting, onToggle, extra, children }: {
+/** One step in its own box: what is waiting, how far it got, and its start button at the bottom. */
+function Step({ title, action, running, disabled, waiting, onToggle, extra, children }: {
   title: string; action: string; running: boolean; disabled: boolean; waiting: string;
   onToggle: (running: boolean) => void; extra?: ReactNode; children?: ReactNode;
 }) {
-  return <Flex vertical gap={4}>
-    <Flex align="center" gap={12} wrap>
-      <Typography.Text strong style={{ width: 170 }}>{title}</Typography.Text>
-      <Tag color={running ? "processing" : "default"} style={{ width: 80, textAlign: "center" }}>{running ? "Đang bật" : "Đã dừng"}</Tag>
+  return <Flex vertical gap={8} style={{ padding: 12, border: "1px solid #f0f0f0", borderRadius: 10 }}>
+    <Flex align="center" justify="space-between" gap={8}>
+      <Typography.Text strong>{title}</Typography.Text>
+      <Tag color={running ? "processing" : "default"} style={{ margin: 0 }}>{running ? "Đang bật" : "Đã dừng"}</Tag>
+    </Flex>
+    <Flex align="center" justify="space-between" gap={8} style={{ minHeight: 24 }}>
       <Typography.Text type="secondary">{waiting}</Typography.Text>
-      <Flex gap={8} style={{ marginLeft: "auto" }}>
-        {extra}
-        <Button style={{ width: 120 }} type={running ? "default" : "primary"} danger={running} disabled={disabled}
-          icon={running ? <PauseOutlined /> : <CaretRightOutlined />} aria-label={`${running ? "Dừng" : "Bắt đầu"} ${action}`}
-          onClick={() => onToggle(!running)}>{running ? "Dừng" : "Bắt đầu"}</Button>
-      </Flex>
+      {extra}
     </Flex>
     {children}
+    <Flex style={{ marginTop: "auto" }}>
+      <Button block type={running ? "default" : "primary"} danger={running} disabled={disabled}
+        icon={running ? <PauseOutlined /> : <CaretRightOutlined />} aria-label={`${running ? "Dừng" : "Bắt đầu"} ${action}`}
+        onClick={() => onToggle(!running)}>{running ? "Dừng" : "Bắt đầu"}</Button>
+    </Flex>
   </Flex>;
 }
 
 function ProgressRow({ label, done, failed = 0, total, running }: { label: string; done: number; failed?: number; total: number; running: boolean }) {
   const finished = done + failed;
   const percent = total ? Math.floor((finished * 100) / total) : 0;
-  return <Flex align="center" gap={12}>
-    <Typography.Text strong style={{ width: 72 }}>{label}</Typography.Text>
-    <Progress aria-label={label} style={{ flex: 1, margin: 0 }} percent={percent}
+  return <div>
+    <Progress aria-label={label} style={{ margin: 0 }} percent={percent}
       status={failed ? "exception" : percent === 100 ? "success" : running ? "active" : "normal"} />
-    <Typography.Text style={{ minWidth: 130, textAlign: "right" }}>{finished}/{total} ảnh{failed ? ` · lỗi ${failed}` : ""}</Typography.Text>
-  </Flex>;
+    <Typography.Text type="secondary" style={{ fontSize: 12 }}>{finished}/{total} ảnh{failed ? ` · lỗi ${failed}` : ""}</Typography.Text>
+  </div>;
 }
 
 /** Photos being uploaded by hand. Cancelling one moves it to "Đã bỏ qua". */
@@ -157,10 +163,11 @@ function PhotoCard({ album, photo, queued, onChanged }: { album: PackagingAlbum;
   const canUpload = !working && eligible && album.monitored && !!code.trim();
   const submit = () => { if (canUpload) upload.mutate({ albumKey: album.key, orderCode: code.trim(), mediaIds: [photo.mediaId] }); };
   const ignoreLabel = photo.ignored ? "Khôi phục ảnh" : "Bỏ qua ảnh";
-  return <Card size="small" style={{ width: 246 }}>
+  const received = new Date(album.messageDate).toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return <Card size="small">
     <Flex vertical gap={8}>
-      <MediaPreview mediaId={photo.mediaId} mimeType={photo.mimeType} picture={picture} label="Ảnh đóng gói" width={220} height={220} fit="contain" />
-      <Typography.Text type="secondary" ellipsis style={{ fontSize: 12 }}>{album.chatTitle} · {album.messageDate}</Typography.Text>
+      <MediaPreview mediaId={photo.mediaId} mimeType={photo.mimeType} picture={picture} label="Ảnh đóng gói" width="100%" height={320} fit="contain" />
+      <Typography.Text type="secondary" ellipsis style={{ fontSize: 12 }}>{album.chatTitle} · {received}</Typography.Text>
       {!album.monitored && <Tag>Group đã dừng theo dõi</Tag>}
       {photo.downloadStatus !== "completed" && <Tag>Đang chờ tải ảnh</Tag>}
       {queued && <Tag color="processing">{queued.sending ? "Đang gửi" : "Đang chờ upload"}</Tag>}
@@ -168,14 +175,14 @@ function PhotoCard({ album, photo, queued, onChanged }: { album: PackagingAlbum;
         <Input aria-label={`Mã đơn ảnh ${photo.mediaId}`} placeholder="Mã đơn" value={code} allowClear
           disabled={working || !eligible} onChange={(e) => setTyped(e.target.value)} onPressEnter={submit} />
         <Tooltip title="Khoanh mã trên ảnh">
-          <Button aria-label="Khoanh mã trên ảnh" icon={<ScanOutlined />} disabled={working || !eligible} onClick={() => setBoxing(true)} />
+          <Button aria-label="Khoanh mã trên ảnh" style={iconButton} icon={<ScanOutlined />} disabled={working || !eligible} onClick={() => setBoxing(true)} />
         </Tooltip>
       </Flex>
       {boxing && <RegionReader mediaId={photo.mediaId} onRead={setTyped} onClose={() => setBoxing(false)} />}
       <Flex gap={8}>
         <Button block type="primary" icon={<UploadOutlined />} loading={upload.isPending} disabled={!canUpload} onClick={submit}>Upload</Button>
         <Tooltip title={ignoreLabel}>
-          <Button aria-label={ignoreLabel} icon={photo.ignored ? <UndoOutlined /> : <EyeInvisibleOutlined />}
+          <Button aria-label={ignoreLabel} style={iconButton} icon={photo.ignored ? <UndoOutlined /> : <EyeInvisibleOutlined />}
             loading={ignore.isPending} disabled={ignore.isPending || !!queued?.sending}
             onClick={() => ignore.mutate({ albumKey: album.key, mediaIds: [photo.mediaId], ignored: !photo.ignored }, { onSuccess: onChanged })} />
         </Tooltip>

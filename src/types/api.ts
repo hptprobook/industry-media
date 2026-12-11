@@ -662,5 +662,6 @@ export interface SupplementOutcome {
 }
 
 /** Fractions of the photo's width and height, from its top-left corner. */
-export interface PackagingRegion { x: number; y: number; width: number; height: number }
-export interface PackagingRegionInput { mediaId: string; region: PackagingRegion }
+export interface PackagingPoint { x: number; y: number }
+/** Corners of the boxed part: top-left, top-right, bottom-right, bottom-left. */
+export interface PackagingRegionInput { mediaId: string; corners: PackagingPoint[] }

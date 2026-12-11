@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-packaging-read-region"
+description = "Enables the packaging_read_region command without any pre-configured scope."
+commands.allow = ["packaging_read_region"]
+
+[[permission]]
+identifier = "deny-packaging-read-region"
+description = "Denies the packaging_read_region command without any pre-configured scope."
+commands.deny = ["packaging_read_region"]

@@ -68,7 +68,14 @@ describe("PackagingPage", () => {
     const pointer = (type: string, clientX: number, clientY: number) => fireEvent(frame, new MouseEvent(type, { bubbles: true, clientX, clientY }));
     pointer("pointerdown", 25, 50);
     pointer("pointerup", 75, 75);
-    await waitFor(() => expect(mocks.packagingReadRegion).toHaveBeenCalledWith({ mediaId: "one", region: { x: 0.25, y: 0.5, width: 0.5, height: 0.25 } }));
+    // Dragging one corner skews the box; nothing is read until Enter.
+    fireEvent(screen.getByTestId("corner1"), new MouseEvent("pointerdown", { bubbles: true, clientX: 75, clientY: 50 }));
+    pointer("pointerup", 75, 40);
+    expect(mocks.packagingReadRegion).not.toHaveBeenCalled();
+    fireEvent.keyDown(frame, { key: "Enter" });
+    await waitFor(() => expect(mocks.packagingReadRegion).toHaveBeenCalledWith({ mediaId: "one", corners: [
+      { x: 0.25, y: 0.5 }, { x: 0.75, y: expect.closeTo(0.4) }, { x: 0.75, y: 0.75 }, { x: 0.25, y: 0.75 },
+    ] }));
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Mã đơn ảnh one" })).toHaveProperty("value", "LYN502533"));
     expect(mocks.packagingUpload).not.toHaveBeenCalled();
   });
