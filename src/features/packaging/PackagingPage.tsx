@@ -7,6 +7,7 @@ import { MediaPreview } from "../../components/MediaPreview";
 import { Notify } from "../../components/Notify";
 import { QueryError } from "../../components/QueryError";
 import { RegionReader } from "./RegionReader";
+import { PackagingSlides } from "./PackagingSlides";
 import { useNavigate } from "../../app/navigation";
 import type { PackagingAlbum, PackagingOverview, PackagingPhoto, PackagingQueued, PackagingStep } from "../../types/api";
 
@@ -18,6 +19,7 @@ const phases: Record<string, string> = { scanning: "Đang đọc mã đơn", upl
 export function PackagingPage() {
   const [filter, setFilter] = useState("review");
   const [page, setPage] = useState(1);
+  const [sliding, setSliding] = useState(false);
   const config = useConfig();
   const update = useUpdateConfig();
   const scan = usePackagingScan();
@@ -31,6 +33,8 @@ export function PackagingPage() {
   const groups = monitor.data?.chats.filter((c) => c.workflow === "packaging").length ?? 0;
   // One photo is one order, so every photo gets its own card, whatever album it came in.
   const photos = list.data?.albums.items.flatMap((album) => album.photos.filter((p) => p.state !== "uploaded").map((photo) => ({ album, photo }))) ?? [];
+  const uploadable = photos.filter(({ album, photo }) => album.monitored && !photo.ignored && photo.downloadStatus === "completed"
+    && !queue.some((q) => q.mediaId === photo.mediaId));
   return <Flex vertical gap={16}>
     <Flex align="center" justify="space-between" gap={12} wrap>
       <Typography.Title level={3} style={{ margin: 0 }}>Ảnh đóng gói</Typography.Title>
@@ -44,6 +48,7 @@ export function PackagingPage() {
     <Flex align="center" justify="space-between" gap={12} wrap>
       <Segmented value={filter} options={[{ value: "review", label: "Cần xử lý" }, { value: "ignored", label: "Đã bỏ qua" }]}
         onChange={(value) => { setFilter(value); setPage(1); }} />
+      {filter === "review" && <Button type="primary" icon={<ScanOutlined />} disabled={uploadable.length === 0} onClick={() => setSliding(true)}>Quét &amp; upload liên tục</Button>}
       <Flex align="center" gap={4} wrap>
         {status?.phase && <Tag color={status.running ? "processing" : status.phase === "error" ? "error" : "default"}>{phases[status.phase] ?? status.phase}</Tag>}
         {!!status?.uploaded && <Tag color="success">Đã upload {status.uploaded}</Tag>}
@@ -57,6 +62,7 @@ export function PackagingPage() {
     {step.error && <QueryError error={step.error} title="Không bắt đầu/dừng được" />}
     {scan.error && <QueryError error={scan.error} title="Không xếp được lượt quét" />}
     {queue.length > 0 && <ManualQueue items={queue} />}
+    {sliding && <PackagingSlides items={uploadable} onClose={() => setSliding(false)} />}
     {photos.length > 0 && <MediaGallery title="Ảnh đóng gói" items={photos.map(({ photo }) => photo)}>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 12, alignItems: "start" }}>
       {photos.map(({ album, photo }) => <PhotoCard key={photo.mediaId} album={album} photo={photo}
@@ -161,7 +167,8 @@ function PhotoCard({ album, photo, queued, onChanged }: { album: PackagingAlbum;
   const eligible = photo.downloadStatus === "completed" && !photo.ignored && !queued;
   const code = typed ?? photo.manualCode ?? photo.detectedCode ?? "";
   const canUpload = !working && eligible && album.monitored && !!code.trim();
-  const submit = () => { if (canUpload) upload.mutate({ albumKey: album.key, orderCode: code.trim(), mediaIds: [photo.mediaId] }); };
+  const send = (orderCode: string) => upload.mutate({ albumKey: album.key, orderCode, mediaIds: [photo.mediaId] });
+  const submit = () => { if (canUpload) send(code.trim()); };
   const ignoreLabel = photo.ignored ? "Khôi phục ảnh" : "Bỏ qua ảnh";
   const received = new Date(album.messageDate).toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   return <Card size="small">
@@ -178,7 +185,8 @@ function PhotoCard({ album, photo, queued, onChanged }: { album: PackagingAlbum;
           <Button aria-label="Khoanh mã trên ảnh" style={iconButton} icon={<ScanOutlined />} disabled={working || !eligible} onClick={() => setBoxing(true)} />
         </Tooltip>
       </Flex>
-      {boxing && <RegionReader mediaId={photo.mediaId} onRead={setTyped} onClose={() => setBoxing(false)} />}
+      {boxing && <RegionReader mediaId={photo.mediaId} onRead={setTyped} onClose={() => setBoxing(false)}
+        onReadAndUpload={album.monitored ? (text) => { setTyped(text); send(text); } : undefined} />}
       <Flex gap={8}>
         <Button block type="primary" icon={<UploadOutlined />} loading={upload.isPending} disabled={!canUpload} onClick={submit}>Upload</Button>
         <Tooltip title={ignoreLabel}>
