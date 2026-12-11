@@ -5,6 +5,7 @@ import type {
   SupplementInput,
   SupplementOutcome,
   PackagingManualInput,
+  PackagingRegionInput,
   PackagingIgnoreInput,
   PackagingStep,
   IndustryLoginInput,
@@ -497,6 +498,9 @@ export function useSupplementUpload(onSuccess?: (result: SupplementOutcome) => v
   });
 }
 
+export function usePackagingReadRegion() {
+  return useMutation({ mutationFn: (input: PackagingRegionInput) => backend.packagingReadRegion(input), retry: false });
+}
 export function usePackagingSetIgnored() {
   const qc = useQueryClient();
   return useMutation({ mutationFn: (input: PackagingIgnoreInput) => backend.packagingSetIgnored(input), retry: false,

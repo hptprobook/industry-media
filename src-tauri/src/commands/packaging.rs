@@ -283,6 +283,43 @@ pub struct IgnoreInput {
     pub media_ids: Vec<String>,
     pub ignored: bool,
 }
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegionInput {
+    pub media_id: String,
+    pub region: packaging::order_id::Region,
+}
+
+/// Reads the part of a photo the user boxed. Nothing is saved: the user checks the text first.
+#[tauri::command]
+pub async fn packaging_read_region(
+    state: State<'_, AppState>,
+    input: RegionInput,
+) -> AppResult<String> {
+    let (relative, _) = crate::telegram::library::file_of(&state.db, &input.media_id)
+        .await?
+        .ok_or_else(|| AppError::Validation("Không còn ảnh trên máy".into()))?;
+    let path = crate::storage::safe_join(&state.paths.media_original_dir, &relative)?;
+    let bytes = tokio::fs::read(path).await?;
+    let part = tokio::task::spawn_blocking(move || {
+        let image = crate::artwork::frames::decode(&bytes)?;
+        packaging::order_id::crop(&image, input.region)
+    })
+    .await
+    .map_err(|e| AppError::Internal(e.to_string()))?
+    .ok_or_else(|| AppError::Validation("Vùng khoanh quá nhỏ hoặc không đọc được ảnh".into()))?;
+    let blocks = crate::artwork::ocr::read_blocks(part)
+        .await
+        .map_err(|_| AppError::Validation("OCR không đọc được ảnh".into()))?;
+    let text = packaging::order_id::all_text(blocks);
+    if text.is_empty() {
+        return Err(AppError::Validation(
+            "Không thấy chữ trong vùng đã khoanh; thử khoanh rộng hơn".into(),
+        ));
+    }
+    Ok(text)
+}
+
 #[tauri::command]
 pub async fn packaging_set_ignored(
     state: State<'_, AppState>,

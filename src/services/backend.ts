@@ -6,7 +6,7 @@ import type {
   SupplementPlan,
   SupplementOutcome,
   PackagingOverview,
-  PackagingManualInput,
+  PackagingManualInput, PackagingRegionInput,
   PackagingIgnoreInput,
   PackagingStep,
   PackagingManualResult,
@@ -90,6 +90,7 @@ export const backend = {
   packagingSetStep: (step: PackagingStep, running: boolean) => call<null>("packaging_set_step", { step, running }),
   packagingScan: (rescan = false) => call<boolean>("packaging_scan", { rescan }),
   packagingUpload: (input: PackagingManualInput) => call<PackagingManualResult>("packaging_upload", { input }),
+  packagingReadRegion: (input: PackagingRegionInput) => call<string>("packaging_read_region", { input }),
   telegramSetChatWorkflow: (input: { chatId: string; workflow: "media" | "packaging" }) => call<null>("telegram_set_chat_workflow", input),
   libraryImport: async (file: File) => call<{ mediaId: string }>("library_import", new Uint8Array(await file.arrayBuffer()), {
     headers: { "x-file-name": encodeURIComponent(file.name) },

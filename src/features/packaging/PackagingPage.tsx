@@ -1,11 +1,12 @@
 import { MediaGallery } from "../../components/MediaGallery";
 import { useState, type ReactNode } from "react";
-import { Button, Card, Checkbox, Empty, Flex, Input, Pagination, Progress, Segmented, Tag, Tooltip, Typography } from "antd";
-import { CaretRightOutlined, EyeInvisibleOutlined, PauseOutlined, ReloadOutlined, SettingOutlined, UndoOutlined, UploadOutlined } from "@ant-design/icons";
+import { Button, Card, Empty, Flex, Input, Pagination, Progress, Segmented, Tag, Tooltip, Typography } from "antd";
+import { CaretRightOutlined, EyeInvisibleOutlined, PauseOutlined, ScanOutlined, ReloadOutlined, SettingOutlined, UndoOutlined, UploadOutlined } from "@ant-design/icons";
 import { useConfig, useUpdateConfig, usePackagingAlbums, usePackagingScan, usePackagingSetStep, usePackagingUpload, usePackagingSetIgnored, useLibraryThumbnail, useTelegramMonitorStatus } from "../../hooks/queries";
 import { MediaPreview } from "../../components/MediaPreview";
 import { Notify } from "../../components/Notify";
 import { QueryError } from "../../components/QueryError";
+import { RegionReader } from "./RegionReader";
 import { useNavigate } from "../../app/navigation";
 import type { PackagingAlbum, PackagingOverview, PackagingPhoto, PackagingQueued, PackagingStep } from "../../types/api";
 
@@ -25,6 +26,8 @@ export function PackagingPage() {
   const queue = list.data?.queue ?? [];
   const automatic = config.data?.packagingAutoUploadEnabled ?? false;
   const groups = monitor.data?.chats.filter((c) => c.workflow === "packaging").length ?? 0;
+  // One photo is one order, so every photo gets its own card, whatever album it came in.
+  const photos = list.data?.albums.items.flatMap((album) => album.photos.filter((p) => p.state !== "uploaded").map((photo) => ({ album, photo }))) ?? [];
   return <Flex vertical gap={16}>
     <Flex align="center" justify="space-between" gap={12} wrap>
       <Typography.Title level={3} style={{ margin: 0 }}>Ảnh đóng gói</Typography.Title>
@@ -51,7 +54,10 @@ export function PackagingPage() {
     {step.error && <QueryError error={step.error} title="Không bắt đầu/dừng được" />}
     {scan.error && <QueryError error={scan.error} title="Không xếp được lượt quét" />}
     {queue.length > 0 && <ManualQueue items={queue} />}
-    {list.data?.albums.items.map((album) => <AlbumCard key={album.key} album={album} queue={queue} onChanged={() => setPage(1)} />)}
+    {photos.length > 0 && <MediaGallery title="Ảnh đóng gói" items={photos.map(({ photo }) => photo)}><Flex gap={12} wrap>
+      {photos.map(({ album, photo }) => <PhotoCard key={photo.mediaId} album={album} photo={photo}
+        queued={queue.find((q) => q.mediaId === photo.mediaId)} onChanged={() => setPage(1)} />)}
+    </Flex></MediaGallery>}
     {list.data?.albums.items.length === 0 && <Empty description={monitor.data && groups === 0 ? "Chưa chọn group đóng gói" : "Không có ảnh"} />}
     {(list.data?.albums.total ?? 0) > 10 && <Pagination current={page} pageSize={10} total={list.data?.albums.total ?? 0} showSizeChanger={false} onChange={setPage} />}
   </Flex>;
@@ -138,63 +144,47 @@ function QueuedPhoto({ item, disabled, onCancel }: { item: PackagingQueued; disa
   </Flex>;
 }
 
-function AlbumCard({ album, queue, onChanged }: { album: PackagingAlbum; queue: PackagingQueued[]; onChanged: () => void }) {
+function PhotoCard({ album, photo, queued, onChanged }: { album: PackagingAlbum; photo: PackagingPhoto; queued: PackagingQueued | undefined; onChanged: () => void }) {
   const [typed, setTyped] = useState<string | null>(null);
-  const [selected, setSelected] = useState<Set<string> | null>(null);
+  const [boxing, setBoxing] = useState(false);
   const upload = usePackagingUpload();
   const ignore = usePackagingSetIgnored();
+  const picture = useLibraryThumbnail(photo.mediaId, photo.downloadStatus === "completed").data ?? null;
   // Automatic running does not lock anything here.
   const working = upload.isPending || ignore.isPending;
-  const queued = (mediaId: string) => queue.find((q) => q.mediaId === mediaId);
-  const setIgnored = (mediaIds: string[], ignored: boolean) => ignore.mutate({ albumKey: album.key, mediaIds, ignored }, { onSuccess: () => { setSelected(new Set(ids.filter((id) => !mediaIds.includes(id)))); onChanged(); } });
-  const eligible = album.photos.filter((p) => p.downloadStatus === "completed" && p.state !== "uploaded" && !p.ignored && !queued(p.mediaId));
-  const codes = [...new Set(eligible.flatMap((p) => p.manualCode ?? p.detectedCode ?? []))];
-  const code = typed ?? (codes.length === 1 ? (codes[0] ?? "") : "");
-  const ids = eligible.filter((p) => selected === null || selected.has(p.mediaId)).map((p) => p.mediaId);
-  const canUpload = !working && album.monitored && !!code.trim() && ids.length > 0;
-  const submit = () => { if (canUpload) upload.mutate({ albumKey: album.key, orderCode: code.trim(), mediaIds: ids }); };
-  const change = (id: string, checked: boolean) => {
-    const next = new Set(selected ?? eligible.map((p) => p.mediaId));
-    if (checked) next.add(id); else next.delete(id);
-    setSelected(next);
-  };
-  return <MediaGallery title={`Album đóng gói ${album.chatTitle}`} items={album.photos}><Card size="small" title={<Flex gap={8} align="center" wrap><span>{album.chatTitle}</span><Typography.Text type="secondary">{album.messageDate}</Typography.Text>{!album.monitored && <Tag>Group đã dừng theo dõi</Tag>}</Flex>}>
-    <Flex vertical gap={12}>
-      <Flex gap={12} wrap>{album.photos.map((photo) => <Photo key={photo.mediaId} photo={photo}
-        checked={ids.includes(photo.mediaId)} disabled={working || !eligible.includes(photo)}
-        actionDisabled={ignore.isPending || photo.state === "uploaded" || !!queued(photo.mediaId)?.sending}
-        onIgnore={() => setIgnored([photo.mediaId], !photo.ignored)}
-        onChange={(checked) => change(photo.mediaId, checked)} />)}</Flex>
-      {eligible.length > 0 && <Flex align="center" gap={8} wrap>
-        <Input size="large" aria-label={`Mã đơn album ${album.key}`} placeholder="Mã đơn" value={code} allowClear
-          style={{ flex: 1, minWidth: 220, maxWidth: 420 }} disabled={working} onChange={(e) => setTyped(e.target.value)} onPressEnter={submit} />
-        <Button size="large" type="primary" icon={<UploadOutlined />} loading={upload.isPending} disabled={!canUpload} onClick={submit}>Upload ({ids.length})</Button>
-        <Button size="large" disabled={working || ids.length === 0} loading={ignore.isPending}
-          onClick={() => setIgnored(ids, true)}>Bỏ qua ({ids.length})</Button>
-      </Flex>}
+  const eligible = photo.downloadStatus === "completed" && !photo.ignored && !queued;
+  const code = typed ?? photo.manualCode ?? photo.detectedCode ?? "";
+  const canUpload = !working && eligible && album.monitored && !!code.trim();
+  const submit = () => { if (canUpload) upload.mutate({ albumKey: album.key, orderCode: code.trim(), mediaIds: [photo.mediaId] }); };
+  const ignoreLabel = photo.ignored ? "Khôi phục ảnh" : "Bỏ qua ảnh";
+  return <Card size="small" style={{ width: 246 }}>
+    <Flex vertical gap={8}>
+      <MediaPreview mediaId={photo.mediaId} mimeType={photo.mimeType} picture={picture} label="Ảnh đóng gói" width={220} height={220} fit="contain" />
+      <Typography.Text type="secondary" ellipsis style={{ fontSize: 12 }}>{album.chatTitle} · {album.messageDate}</Typography.Text>
+      {!album.monitored && <Tag>Group đã dừng theo dõi</Tag>}
+      {photo.downloadStatus !== "completed" && <Tag>Đang chờ tải ảnh</Tag>}
+      {queued && <Tag color="processing">{queued.sending ? "Đang gửi" : "Đang chờ upload"}</Tag>}
+      <Flex gap={8}>
+        <Input aria-label={`Mã đơn ảnh ${photo.mediaId}`} placeholder="Mã đơn" value={code} allowClear
+          disabled={working || !eligible} onChange={(e) => setTyped(e.target.value)} onPressEnter={submit} />
+        <Tooltip title="Khoanh mã trên ảnh">
+          <Button aria-label="Khoanh mã trên ảnh" icon={<ScanOutlined />} disabled={working || !eligible} onClick={() => setBoxing(true)} />
+        </Tooltip>
+      </Flex>
+      {boxing && <RegionReader mediaId={photo.mediaId} onRead={setTyped} onClose={() => setBoxing(false)} />}
+      <Flex gap={8}>
+        <Button block type="primary" icon={<UploadOutlined />} loading={upload.isPending} disabled={!canUpload} onClick={submit}>Upload</Button>
+        <Tooltip title={ignoreLabel}>
+          <Button aria-label={ignoreLabel} icon={photo.ignored ? <UndoOutlined /> : <EyeInvisibleOutlined />}
+            loading={ignore.isPending} disabled={ignore.isPending || !!queued?.sending}
+            onClick={() => ignore.mutate({ albumKey: album.key, mediaIds: [photo.mediaId], ignored: !photo.ignored }, { onSuccess: onChanged })} />
+        </Tooltip>
+      </Flex>
+      {photo.reason && <Typography.Text type="warning" ellipsis={{ tooltip: photo.reason }} style={{ fontSize: 12 }}>{photo.reason}</Typography.Text>}
       {ignore.error && <QueryError error={ignore.error} title="Không đổi được trạng thái bỏ qua" />}
-      {upload.error && <QueryError error={upload.error} title="Chưa upload được album" />}
+      {upload.error && <QueryError error={upload.error} title="Chưa upload được ảnh" />}
       {upload.data && <Notify type={upload.data.failed.length ? "warning" : "success"} title={`Đã upload ${upload.data.uploaded.length} ảnh`}
         description={upload.data.failed.map(([, reason]) => reason).join("; ")} eventKey={upload.submittedAt} />}
     </Flex>
-  </Card></MediaGallery>;
-}
-
-function Photo({ photo, checked, disabled, actionDisabled, onIgnore, onChange }: { photo: PackagingPhoto; checked: boolean; disabled: boolean; actionDisabled: boolean; onIgnore: () => void; onChange: (checked: boolean) => void }) {
-  const picture = useLibraryThumbnail(photo.mediaId, photo.downloadStatus === "completed").data ?? null;
-  const code = photo.manualCode ?? photo.detectedCode;
-  return <Flex vertical gap={6} style={{ width: 180 }}>
-    <MediaPreview mediaId={photo.mediaId} mimeType={photo.mimeType} picture={picture} label="Ảnh đóng gói" width={180} height={180} fit="contain" />
-    <Flex align="center" justify="space-between" gap={4}>
-      <Checkbox aria-label="Chọn ảnh" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)}>
-        {code ? <Typography.Text code>{code}</Typography.Text> : <Typography.Text type="secondary">Chưa có mã</Typography.Text>}
-      </Checkbox>
-      {photo.state !== "uploaded" && <Tooltip title={photo.ignored ? "Khôi phục ảnh" : "Bỏ qua ảnh"}>
-        <Button size="small" type="text" aria-label={photo.ignored ? "Khôi phục ảnh" : "Bỏ qua ảnh"}
-          icon={photo.ignored ? <UndoOutlined /> : <EyeInvisibleOutlined />} disabled={actionDisabled} onClick={onIgnore} />
-      </Tooltip>}
-    </Flex>
-    {photo.downloadStatus !== "completed" && <Tag>Đang chờ tải ảnh</Tag>}
-    {photo.reason && <Typography.Text type="warning" ellipsis={{ tooltip: photo.reason }} style={{ fontSize: 12 }}>{photo.reason}</Typography.Text>}
-  </Flex>;
+  </Card>;
 }

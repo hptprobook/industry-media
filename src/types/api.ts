@@ -660,3 +660,7 @@ export interface SupplementOutcome {
   syncProblem: string | null;
   cleanupFailed: number;
 }
+
+/** Fractions of the photo's width and height, from its top-left corner. */
+export interface PackagingRegion { x: number; y: number; width: number; height: number }
+export interface PackagingRegionInput { mediaId: string; region: PackagingRegion }

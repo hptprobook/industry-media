@@ -117,6 +117,77 @@ pub fn extract(blocks: &[TextBlock]) -> Result<String, &'static str> {
     }
 }
 
+/// Part of a photo the user boxed, as fractions of its width and height from the top-left.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+pub struct Region {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// The boxed part, enlarged and framed in white: text touching the edges is often missed.
+pub fn crop(image: &image::DynamicImage, region: Region) -> Option<image::DynamicImage> {
+    const SIDE: u32 = 1280;
+    const MARGIN: u32 = 64;
+    let Region {
+        x,
+        y,
+        width,
+        height,
+    } = region;
+    if ![x, y, width, height].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let (iw, ih) = (image.width() as f32, image.height() as f32);
+    let left = (x.clamp(0.0, 1.0) * iw) as u32;
+    let top = (y.clamp(0.0, 1.0) * ih) as u32;
+    let right = ((x + width).clamp(0.0, 1.0) * iw).ceil() as u32;
+    let bottom = ((y + height).clamp(0.0, 1.0) * ih).ceil() as u32;
+    if right < left + 8 || bottom < top + 8 {
+        return None;
+    }
+    let part = image
+        .crop_imm(left, top, right - left, bottom - top)
+        .resize(SIDE, SIDE, image::imageops::FilterType::CatmullRom)
+        .to_rgb8();
+    let mut framed = image::RgbImage::from_pixel(
+        part.width() + 2 * MARGIN,
+        part.height() + 2 * MARGIN,
+        image::Rgb([255, 255, 255]),
+    );
+    image::imageops::overlay(&mut framed, &part, MARGIN.into(), MARGIN.into());
+    Some(framed.into())
+}
+
+/// Every character read in the boxed part, line by line, without spaces or a leading label.
+pub fn all_text(mut blocks: Vec<TextBlock>) -> String {
+    blocks.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let mut lines: Vec<Vec<TextBlock>> = Vec::new();
+    for block in blocks {
+        match lines.last_mut() {
+            Some(line) if block.y < line[0].y + line[0].height / 2.0 => line.push(block),
+            _ => lines.push(vec![block]),
+        }
+    }
+    let mut text = String::new();
+    for mut line in lines {
+        line.sort_by(|a, b| a.x.total_cmp(&b.x));
+        for block in line {
+            text.extend(block.text.chars().filter(|c| !c.is_whitespace()));
+        }
+    }
+    if text
+        .get(..7)
+        .is_some_and(|head| head.eq_ignore_ascii_case("orderid"))
+    {
+        text = text[7..]
+            .trim_start_matches([':', '：', '#', '.', '-'])
+            .to_owned();
+    }
+    text
+}
+
 /// Re-read a bounded strip around candidate rows when small labels were missed.
 /// New observations are merged with the original ones: conflicting codes stay ambiguous.
 pub(crate) async fn read_with<F, Fut>(
@@ -175,6 +246,15 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_boxed_part_gives_all_its_characters_in_reading_order() {
+        let blocks = vec![
+            block("-SKU", 0.5, 0.401),
+            block("Order ID: LYN 502533", 0.1, 0.4),
+        ];
+        assert_eq!(all_text(blocks), "LYN502533-SKU");
+    }
     fn block(text: &str, x: f32, y: f32) -> TextBlock {
         TextBlock {
             text: text.into(),
