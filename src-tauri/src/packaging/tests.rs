@@ -387,6 +387,32 @@ async fn upload_keeps_opaque_order_codes_including_spaces_and_punctuation() {
 }
 
 #[tokio::test]
+async fn a_photo_is_not_uploaded_until_crm_has_it() {
+    let (dir, db, mock, token) = fixture("qc").await;
+    let send = || {
+        crate::upload::packaging::send(
+            &db,
+            dir.path(),
+            &mock,
+            &token,
+            "https://example.test",
+            1,
+            "one",
+            CODE,
+        )
+    };
+    mock.fail_media_sync_for(ORDER, true);
+    assert!(send().await.is_err());
+    assert!(store::uploaded_code(&db, "one").await.unwrap().is_none());
+
+    mock.fail_media_sync_for(ORDER, false);
+    assert!(send().await.unwrap().already_there);
+    let calls = mock.calls();
+    assert_eq!(calls.iter().filter(|c| **c == "upload_media").count(), 1);
+    assert_eq!(calls.iter().filter(|c| **c == "sync_media").count(), 2);
+}
+
+#[tokio::test]
 async fn cleanup_deletes_only_confirmed_uploads() {
     let (dir, db, mock, token) = fixture("qc").await;
     photo(&db, dir.path(), "two", 2, Some(77)).await;

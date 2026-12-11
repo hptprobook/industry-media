@@ -140,6 +140,18 @@ pub async fn delete_uploaded(db: &sqlx::SqlitePool, dirs: &Dirs<'_>) -> AppResul
     library::delete_uploaded(db, dirs, &ids).await
 }
 
+/// 👍 on the album once all of it is uploaded. A failure never turns a finished upload into an error.
+pub async fn like(state: &AppState, media_id: &str) {
+    match crate::telegram::like::packaged(&state.monitor, media_id).await {
+        Ok(report) => {
+            for note in report.notes {
+                tracing::warn!(note, "packaging album not liked");
+            }
+        }
+        Err(e) => tracing::warn!(code = e.code(), "cannot like packaging album"),
+    }
+}
+
 /// A failed cleanup never turns a finished upload into an error; the next check retries it.
 pub async fn cleanup(state: &AppState) {
     let thumbnail =
@@ -338,6 +350,7 @@ async fn upload_albums(
             match result {
                 Ok(_) => {
                     update(|s| s.uploaded += 1);
+                    like(state, &photo.media_id).await;
                     cleanup(state).await;
                 }
                 Err(error) => {

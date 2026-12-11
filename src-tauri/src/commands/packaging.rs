@@ -250,7 +250,10 @@ pub async fn packaging_upload(
         )
         .await
         {
-            Ok(_) => result.uploaded.push(id),
+            Ok(_) => {
+                packaging::like(&state, &id).await;
+                result.uploaded.push(id);
+            }
             Err(e) => {
                 if let AppError::Industry(ref api) = e {
                     crate::industry::session::on_api_error(state.secrets.as_ref(), api);

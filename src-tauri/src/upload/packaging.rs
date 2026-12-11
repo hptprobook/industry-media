@@ -25,7 +25,7 @@ async fn destination(
     client: &dyn IndustryClient,
     token: &AccessToken,
     code: &str,
-) -> AppResult<(String, Vec<MediaCapture>)> {
+) -> AppResult<(String, String, Vec<MediaCapture>)> {
     let detail = client.get_order_detail(token, code).await?;
     if let Some(actual) = detail["pwOrderId"].as_str() {
         if actual != code {
@@ -34,6 +34,7 @@ async fn destination(
             ));
         }
     }
+    let order_id = detail["orderId"].as_str().ok_or(IndustryError::Decode)?;
     let children = detail["children"].as_array().ok_or(IndustryError::Decode)?;
     let mut items = Vec::new();
     for child in children {
@@ -64,7 +65,7 @@ async fn destination(
         .find(|i| i.status.as_deref().is_some_and(|s| ELIGIBLE.contains(&s)))
         .map(|i| i.sub_barcode.clone())
         .ok_or_else(|| AppError::Validation("Đơn không ở Đóng gói hoặc Vận chuyển".into()))?;
-    Ok((target, existing))
+    Ok((order_id.to_owned(), target, existing))
 }
 
 /// Caller serializes sends with the normal uploader and checks the switch immediately beforehand.
@@ -121,7 +122,7 @@ pub async fn send(
     {
         return Err(IndustryError::Forbidden.into());
     }
-    let (target, existing) = destination(client, token, code).await?;
+    let (order_id, target, existing) = destination(client, token, code).await?;
     let saved = existing
         .iter()
         .any(|m| m.file_name.as_deref() == Some(name.as_str()));
@@ -156,6 +157,16 @@ pub async fn send(
                     "Chưa xác nhận Industry nhận ảnh; giữ lại và kiểm tra lại trước lần gửi sau".into())});
             }
         }
+    }
+    // Industry's upload does not reach CRM by itself. Until CRM confirms, the photo stays here and
+    // the next try only syncs, because the file name is already on Industry.
+    let sync = client
+        .sync_media(token, std::slice::from_ref(&order_id))
+        .await?;
+    if !sync.synced_order_ids.contains(&order_id) {
+        return Err(AppError::Validation(
+            "Industry đã nhận ảnh nhưng CRM chưa nhận; bấm upload lại để đồng bộ".into(),
+        ));
     }
     let mut tx = db.begin().await?;
     sqlx::query("INSERT OR IGNORE INTO packaging_receipts(server_base,order_code,sha256,remote_name) VALUES(?,?,?,?)")

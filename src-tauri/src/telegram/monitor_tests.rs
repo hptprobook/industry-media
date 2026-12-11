@@ -693,3 +693,44 @@ async fn an_album_is_liked_only_when_all_of_it_is_approved() {
     like::approved(&f.monitor, "PW1").await.unwrap();
     assert_eq!(liked(), [6]);
 }
+
+#[tokio::test]
+async fn a_packaging_album_is_liked_once_all_of_it_is_uploaded() {
+    use super::like;
+
+    let f = fixture().await;
+    f.watch().await;
+    for message_id in [6, 7] {
+        let post = super::backend::RemoteMessage {
+            grouped_id: Some(1),
+            ..photo(message_id)
+        };
+        f.post(post, Some(jpeg()));
+    }
+    f.monitor.sync_once(None).await.unwrap();
+    f.drain().await;
+    let media = f.media().await;
+    let id = |message| {
+        let found = media.iter().find(|m| m.message_id == message).unwrap();
+        found.id.clone()
+    };
+    let liked = || -> Vec<i32> {
+        let s = f.mock.state.lock().unwrap();
+        let posted = s.messages[&CHAT].iter();
+        posted.filter(|m| m.liked).map(|m| m.message_id).collect()
+    };
+    let uploaded = |media_id: String| {
+        sqlx::query("INSERT INTO packaging_results(media_id,state) VALUES(?,'uploaded')")
+            .bind(media_id)
+            .execute(&f.db)
+    };
+
+    uploaded(id(6)).await.unwrap();
+    like::packaged(&f.monitor, &id(6)).await.unwrap();
+    assert!(liked().is_empty());
+
+    uploaded(id(7)).await.unwrap();
+    let report = like::packaged(&f.monitor, &id(7)).await.unwrap();
+    assert_eq!((report.liked, report.notes.len()), (1, 0));
+    assert_eq!(liked(), [6]);
+}
