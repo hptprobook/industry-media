@@ -52,6 +52,13 @@ pub async fn update_config(
         .map_err(|e| crate::core::AppError::Internal(e.to_string()))??;
     *guard = next.clone();
     drop(guard);
+    if changed.iter().any(|f| f.starts_with("ai")) {
+        crate::artwork::ai::set_active(&state.db, next.active_ai_model()).await?;
+        if next.industry_base_url.is_some() {
+            crate::artwork::sync::request_follow_up_sync(&state.db).await?;
+            state.jobs.wake();
+        }
+    }
     if next.auto_upload_enabled {
         crate::artwork::sync::request_follow_up_sync(&state.db).await?;
         state.jobs.wake();
@@ -104,6 +111,15 @@ fn changed_fields(a: &AppConfig, b: &AppConfig) -> Vec<&'static str> {
     }
     if a.log_level != b.log_level {
         out.push("logLevel");
+    }
+    if a.ai_enabled != b.ai_enabled {
+        out.push("aiEnabled");
+    }
+    if a.ai_url != b.ai_url {
+        out.push("aiUrl");
+    }
+    if a.ai_model != b.ai_model {
+        out.push("aiModel");
     }
     out
 }

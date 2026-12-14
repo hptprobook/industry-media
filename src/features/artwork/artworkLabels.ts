@@ -12,6 +12,8 @@ export const ARTWORK_ERRORS: Record<string, string> = {
   ARTWORK_OCR_FAILED: "Không đọc được chữ trong ảnh",
   ARTWORK_MEDIA_UNREADABLE: "Không đọc được ảnh/video đã tải",
   ARTWORK_CACHE_IO: "Không ghi được cache artwork",
+  ARTWORK_AI_UNAVAILABLE: "Không kết nối được Ollama trên máy này",
+  ARTWORK_AI_FAILED: "Model AI trả lời lỗi. Hãy thử model trong Cài đặt",
   ARTWORK_MODEL_MISSING: "Chưa có model so ảnh",
   ARTWORK_MODEL_CHECKSUM: "File model sai checksum",
   ARTWORK_MODEL_FAILED: "Model so ảnh gặp lỗi",

@@ -20,7 +20,13 @@ pub struct AppConfig {
     pub disk_quota_mb: u64,
     pub retention_days: u32,
     pub log_level: LogLevel,
+    /// Match media with a vision model in Ollama instead of OCR/XFeat.
+    pub ai_enabled: bool,
+    pub ai_url: String,
+    pub ai_model: Option<String>,
 }
+
+pub const DEFAULT_AI_URL: &str = "http://127.0.0.1:11434";
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -34,6 +40,9 @@ impl Default for AppConfig {
             disk_quota_mb: 20_480,
             retention_days: 30,
             log_level: LogLevel::Info,
+            ai_enabled: false,
+            ai_url: DEFAULT_AI_URL.into(),
+            ai_model: None,
         }
     }
 }
@@ -73,6 +82,10 @@ pub struct ConfigUpdate {
     pub disk_quota_mb: Option<u64>,
     pub retention_days: Option<u32>,
     pub log_level: Option<LogLevel>,
+    pub ai_enabled: Option<bool>,
+    pub ai_url: Option<String>,
+    /// `""` clears the model.
+    pub ai_model: Option<String>,
 }
 
 impl AppConfig {
@@ -107,6 +120,16 @@ impl AppConfig {
         if let Some(v) = update.log_level {
             next.log_level = v;
         }
+        if let Some(v) = update.ai_enabled {
+            next.ai_enabled = v;
+        }
+        if let Some(v) = update.ai_url {
+            next.ai_url = crate::artwork::ai::normalize_url(&v)?;
+        }
+        if let Some(v) = update.ai_model {
+            let model = v.trim();
+            next.ai_model = (!model.is_empty()).then(|| model.to_string());
+        }
         if (self.auto_upload_enabled || self.packaging_auto_upload_enabled)
             && (next.auto_upload_enabled || next.packaging_auto_upload_enabled)
             && self.industry_base_url != next.industry_base_url
@@ -119,7 +142,16 @@ impl AppConfig {
         Ok(next)
     }
 
+    /// The model whose results are used; `None` while local AI is off.
+    pub fn active_ai_model(&self) -> Option<&str> {
+        self.ai_model.as_deref().filter(|_| self.ai_enabled)
+    }
+
     pub fn validate(&self) -> AppResult<()> {
+        crate::artwork::ai::normalize_url(&self.ai_url)?;
+        if self.ai_enabled && self.ai_model.is_none() {
+            return Err(AppError::Validation("Chọn model trước khi bật AI".into()));
+        }
         if let Some(url) = &self.industry_base_url {
             normalize_base_url(url)?;
         }

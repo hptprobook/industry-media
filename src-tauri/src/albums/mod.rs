@@ -200,7 +200,7 @@ async fn suggest(db: &SqlitePool, wanted: &[&str]) -> AppResult<HashMap<String, 
             let id = &ranked.media.info.id;
             if wanted.contains(&id.as_str()) {
                 found.entry(id.clone()).or_default().push(Suggestion {
-                    needs_review: false,
+                    needs_review: matching.ai_note(order, id).is_some(),
                     detail_matches: ranked.detail_matches,
                     sub_barcode: order.order.sub_barcode.clone(),
                     similarity: ranked.similarity,

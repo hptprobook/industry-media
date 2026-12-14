@@ -99,6 +99,8 @@ pub fn run() {
             commands::jobs_retry,
             commands::jobs_retry_failed,
             commands::jobs_set_paused,
+            commands::ai_list_models,
+            commands::ai_test,
             commands::artwork_overview,
             commands::artwork_sync,
             commands::artwork_add_order,
@@ -136,7 +138,11 @@ pub fn run() {
         .expect("error while building Industry Media desktop application")
         .run(|app, event| {
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = &event {
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = &event
+            {
                 desktop::show_main(app);
             }
             if let tauri::RunEvent::Exit = event {
@@ -188,6 +194,7 @@ fn setup(app: &mut tauri::App) -> AppResult<()> {
     )) {
         tracing::warn!(%error, "cannot forget text read by an older OCR engine");
     }
+    tauri::async_runtime::block_on(artwork::ai::set_active(&db, config.active_ai_model()))?;
     tauri::async_runtime::block_on(audit::record(
         &db,
         audit::Actor::System,

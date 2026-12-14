@@ -59,6 +59,12 @@ và một lượt chờ, dùng lại cache hiện có. Đơn đã upload và d�
 
 Trong "So artwork", bấm **Cancel** trên một ảnh: ảnh đó không được gợi ý cho đơn đó nữa (cả ở trang Album), còn các đơn khác vẫn được so như cũ. **Hoàn tác** trên thẻ đơn lấy lại mọi ảnh đã báo nhầm của đơn. Nếu sau đó bạn tự gán ảnh cho đơn (ở trang Album), lựa chọn gán được ưu tiên.
 
+### So ảnh bằng AI chạy trên máy (Ollama)
+
+Mặc định tắt. Cài [Ollama](https://ollama.com) trên cùng máy, tải một model đọc được ảnh, rồi vào **Cài đặt → AI chạy trên máy này**: tải danh sách model, bấm **Thử model** để xem thời gian và chữ đọc được, bật công tắc và lưu.
+
+Khi bật, AI thay OCR + XFeat ở bước so ảnh/video với artwork (đọc mã trên ảnh đóng gói giữ nguyên). AI chỉ gợi ý: người dùng chọn từng ảnh rồi mới upload, tự động gán và tự động upload ảnh sản phẩm tạm dừng. Tắt đi để trở lại cách cũ. Chỉ chấp nhận địa chỉ `127.0.0.1`/`localhost`, ảnh không rời khỏi máy.
+
 ## Ảnh & video
 
 Bấm **Thêm ảnh từ máy** để chọn nhiều ảnh JPEG, PNG, WebP hoặc TIFF (tối đa 100 ảnh/lần, 20 MB/ảnh). App lưu bản sao và hiển thị nguồn **Ảnh từ máy**, kèm tên file gốc. Ảnh nhập dùng chung thư viện, album và luồng so artwork/gán đơn; không cần đăng nhập Telegram để nhập. Xóa trong app chỉ xóa bản sao, không đụng file gốc. File ảnh lỗi được báo riêng, các ảnh hợp lệ còn lại vẫn được thêm.

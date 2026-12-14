@@ -1,3 +1,4 @@
+import { AiSettingsCard } from "./AiSettingsCard";
 import { DesktopSettingsCard } from "./DesktopSettingsCard";
 import { useEffect } from "react";
 import {
@@ -159,6 +160,7 @@ export function SettingsPage() {
           </Flex>
         </Form>
       )}
+      {data && <AiSettingsCard config={data} />}
       {data && <IndustryConnectionCard baseUrl={data.industryBaseUrl} />}
     </Flex>
   );

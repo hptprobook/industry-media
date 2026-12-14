@@ -77,7 +77,8 @@ impl Drop for RunGuard {
 
 pub async fn enabled(state: &AppState) -> bool {
     let c = state.config.read().await;
-    c.auto_upload_enabled && !c.dry_run
+    // With a local AI model the user confirms every match before anything is uploaded.
+    c.auto_upload_enabled && !c.dry_run && !c.ai_enabled
 }
 
 pub async fn work_pending(db: &SqlitePool) -> AppResult<bool> {

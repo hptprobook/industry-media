@@ -13,6 +13,8 @@
     "allow-health-check",
     "allow-get-system-info",
     "allow-get-app-paths",
+    "allow-ai-list-models",
+    "allow-ai-test",
     "allow-get-config",
     "allow-update-config",
     "allow-list-audit-events",

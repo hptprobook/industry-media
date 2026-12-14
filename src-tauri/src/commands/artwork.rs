@@ -104,6 +104,8 @@ pub struct Photo {
     pub mime_type: String,
     pub caption: String,
     pub confirmed: bool,
+    /// The local AI's reason, when it suggested this photo.
+    pub ai_note: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -174,6 +176,7 @@ pub async fn artwork_orders(
                 mime_type: info.mime_type.clone(),
                 caption: info.caption.clone(),
                 confirmed: info.confirmed_sub_barcode.is_some(),
+                ai_note: matching.ai_note(order, &info.id).map(str::to_string),
             });
         }
         let mut thumbs = Vec::new();

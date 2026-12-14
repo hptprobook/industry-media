@@ -10,6 +10,9 @@ export const configFixture: AppConfig = {
   diskQuotaMb: 20480,
   retentionDays: 30,
   logLevel: "info",
+  aiEnabled: false,
+  aiUrl: "http://127.0.0.1:11434",
+  aiModel: null,
 };
 
 export const healthFixture: HealthReport = {

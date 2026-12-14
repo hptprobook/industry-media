@@ -70,6 +70,7 @@ mod tests {
             rejected: Vec::new(),
         };
         Matching {
+            ai: None,
             rechecks: Default::default(),
             orders: vec![OrderArtwork {
                 order: OrderRef {
@@ -388,6 +389,8 @@ pub struct Matching {
     pub orders: Vec<OrderArtwork>,
     pub media: Vec<MediaVectors>,
     texts: Vec<Haystack>,
+    /// Set while a local AI model is active; its answers replace the built-in matches.
+    ai: Option<super::ai::Scores>,
 }
 
 impl Matching {
@@ -427,6 +430,7 @@ impl Matching {
         let media = store::media_vectors(db).await?;
         let texts = media.iter().map(|m| Haystack::new(&m.text)).collect();
         Ok(Self {
+            ai: super::ai::load(db).await?,
             rechecks: super::identity_recheck::load(db).await?,
             detail: super::detail_cache::load(db).await?,
             orders,
@@ -478,6 +482,10 @@ impl Matching {
     /// Names/lettering must be verified independently, including for a previously confirmed file
     /// before automatic upload. Keeping manual ownership does not waive this upload requirement.
     pub fn identity_verified(&self, sub_barcode: &str, media_id: &str) -> bool {
+        // A model can misread a name, so its suggestions always wait for the user.
+        if self.ai.is_some() {
+            return false;
+        }
         let Some(order) = self
             .orders
             .iter()
@@ -503,6 +511,9 @@ impl Matching {
 
     /// Album-only review candidates. These must never feed automatic ownership or upload.
     pub(crate) fn lettering_review(&self, order: &OrderArtwork) -> Vec<Ranked<'_>> {
+        if self.ai.is_some() {
+            return Vec::new();
+        }
         let mut found = self.candidates(order);
         found.retain_mut(|item| {
             if self.identity_verified(&order.order.sub_barcode, &item.media.info.id) {
@@ -555,6 +566,9 @@ impl Matching {
 
     /// Only OCR, geometrically verified XFeat matches and the user's confirmations are shown.
     pub fn ranked(&self, order: &OrderArtwork) -> Vec<Ranked<'_>> {
+        if let Some(ai) = &self.ai {
+            return self.ai_ranked(order, ai);
+        }
         let mut ranked = self.candidates(order);
         for item in &mut ranked {
             let mut best = None;
@@ -590,6 +604,60 @@ impl Matching {
         // The same score drives per-order display, cross-order ownership and album suggestions.
         ranked.sort_by_key(|r| {
             std::cmp::Reverse(service::evidence_strength(r.detail_matches, &r.words))
+        });
+        for (index, item) in ranked.iter_mut().enumerate() {
+            item.rank = (index + 1) as u32;
+        }
+        ranked
+    }
+
+    /// Why the local AI model suggested this media for this order; `None` when it did not.
+    pub fn ai_note(&self, order: &OrderArtwork, media_id: &str) -> Option<&str> {
+        let ai = self.ai.as_ref()?;
+        order
+            .pictures
+            .iter()
+            .filter_map(|p| ai.verdict(&p.sha, media_id))
+            .filter(|v| v.matched)
+            .max_by(|a, b| a.confidence.total_cmp(&b.confidence))
+            .map(|v| v.reason.as_str())
+    }
+
+    /// The model's matches and the user's confirmations, most confident first. `similarity` holds
+    /// the confidence the model reported.
+    fn ai_ranked(&self, order: &OrderArtwork, ai: &super::ai::Scores) -> Vec<Ranked<'_>> {
+        let mut ranked: Vec<Ranked<'_>> = self
+            .media
+            .iter()
+            .filter(|m| service::offered(m, &order.order.sub_barcode))
+            .filter_map(|media| {
+                let id = &media.info.id;
+                let best = order
+                    .pictures
+                    .iter()
+                    .filter_map(|p| {
+                        ai.verdict(&p.sha, id)
+                            .filter(|v| v.matched)
+                            .map(|v| (p, v.confidence))
+                    })
+                    .max_by(|a, b| a.1.total_cmp(&b.1));
+                if best.is_none() && media.info.confirmed_sub_barcode.is_none() {
+                    return None;
+                }
+                Some(Ranked {
+                    detail_matches: None,
+                    rank: 0,
+                    similarity: best.map(|(_, confidence)| confidence),
+                    words: best.map_or_else(Vec::new, |(picture, _)| {
+                        super::ai::shared_words(&picture.raw_text, ai.media_text(id))
+                    }),
+                    media,
+                })
+            })
+            .collect();
+        ranked.sort_by(|a, b| {
+            let score = |r: &Ranked<'_>| r.similarity.unwrap_or(f32::MIN);
+            score(b).total_cmp(&score(a))
         });
         for (index, item) in ranked.iter_mut().enumerate() {
             item.rank = (index + 1) as u32;

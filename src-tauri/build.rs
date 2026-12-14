@@ -38,6 +38,8 @@ const COMMANDS: &[&str] = &[
     "recognition_overview",
     "recognition_list",
     "recognition_evidence",
+    "ai_list_models",
+    "ai_test",
     "artwork_overview",
     "artwork_sync",
     "artwork_add_order",

@@ -57,15 +57,17 @@ export function ArtworkSyncPanel() {
             Lấy đơn và so ảnh
           </Button>
           <div className={`artwork-auto-toggle${automatic ? " is-enabled" : ""}`}>
-            <label htmlFor="media-auto-upload">Tự động upload</label>
+            <label htmlFor="media-auto-upload">
+              Tự động upload{config.data?.aiEnabled && " (tạm dừng khi dùng AI)"}
+            </label>
             <Switch
               id="media-auto-upload"
               aria-label="Tự động quét và upload theo đợt"
               checkedChildren="Bật"
               unCheckedChildren="Tắt"
-              checked={automatic}
+              checked={automatic && !config.data?.aiEnabled}
               loading={updateConfig.isPending}
-              disabled={!config.data}
+              disabled={!config.data || config.data.aiEnabled}
               onChange={(checked) => updateConfig.mutate({
                 autoUploadEnabled: checked,
                 ...(checked && { dryRun: false }),

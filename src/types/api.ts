@@ -17,12 +17,22 @@ export interface AppConfig {
   diskQuotaMb: number;
   retentionDays: number;
   logLevel: LogLevel;
+  aiEnabled: boolean;
+  aiUrl: string;
+  aiModel: string | null;
 }
 
 /** Partial update; `industryBaseUrl: ""` clears the URL. */
-export type ConfigUpdate = Partial<Omit<AppConfig, "version" | "industryBaseUrl">> & {
+export type ConfigUpdate = Partial<Omit<AppConfig, "version" | "industryBaseUrl" | "aiModel">> & {
   industryBaseUrl?: string;
+  /** `""` clears the model. */
+  aiModel?: string;
 };
+
+export interface AiTest {
+  text: string;
+  elapsedMs: number;
+}
 
 export interface CheckResult {
   ok: boolean;
@@ -459,6 +469,8 @@ export interface ArtworkOrder {
 }
 
 export interface ArtworkPhoto {
+  /** The local AI's reason, when it suggested this photo. */
+  aiNote?: string | null;
   needsReview?: boolean;
   detailMatches?: number | null;
   mediaId: string;

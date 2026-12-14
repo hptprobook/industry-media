@@ -88,7 +88,7 @@ pub struct Ranked<'a> {
 }
 
 /// The user's own choice wins over an older "wrong" answer for the same order.
-fn offered(media: &MediaVectors, sub_barcode: &str) -> bool {
+pub(super) fn offered(media: &MediaVectors, sub_barcode: &str) -> bool {
     match media.info.confirmed_sub_barcode.as_deref() {
         Some(code) => code == sub_barcode,
         None => !media.rejected.iter().any(|code| code == sub_barcode),

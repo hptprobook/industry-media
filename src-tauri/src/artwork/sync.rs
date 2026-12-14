@@ -703,6 +703,19 @@ impl ArtworkSyncHandler {
             progress,
         )
         .await?;
+        if let Some(model) = config.ai_model.as_deref().filter(|_| config.ai_enabled) {
+            // Suggestions only, so automation is off and the built-in pair matching is skipped.
+            let ai = super::ai::Ollama::new(&config.ai_url, model).map_err(|e| fail(e.code()))?;
+            super::ai::index(&self.db, &self.cache_dir, &self.media_dir, &ai, |p| {
+                progress.set(p)
+            })
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "local AI matching failed");
+                fail(error.code())
+            })?;
+            return Ok(());
+        }
         let detail = if automatic {
             super::detail_cache::index_all(&self.db, &self.cache_dir, &self.media_dir).await
         } else {

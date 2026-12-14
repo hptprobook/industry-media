@@ -332,7 +332,17 @@ function PhotoTile({
           {video ? "Video" : "Ảnh"}
         </Tag>
       </Flex>
-      {photo.needsReview && <Tag color="warning">{photo.detailMatches ? "Hình khớp, cần kiểm tra chữ" : "Cần kiểm tra chữ"}</Tag>}
+      {photo.aiNote != null && (
+        <>
+          <Tag color="purple">AI gợi ý, hãy kiểm tra trước khi chọn</Tag>
+          {photo.aiNote && (
+            <Typography.Paragraph type="secondary" ellipsis={{ rows: 2, tooltip: photo.aiNote }} style={{ margin: 0 }}>
+              {photo.aiNote}
+            </Typography.Paragraph>
+          )}
+        </>
+      )}
+      {photo.aiNote == null && photo.needsReview && <Tag color="warning">{photo.detailMatches ? "Hình khớp, cần kiểm tra chữ" : "Cần kiểm tra chữ"}</Tag>}
       {confirmed && <Tag color="success">Đã chọn</Tag>}
       {!!photo.detailMatches && (
         <Tag color="blue">{photo.detailMatches} điểm khớp</Tag>

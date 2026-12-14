@@ -371,7 +371,7 @@ function FileTile({
           type={s.needsReview ? "warning" : "secondary"}
           title={evidence(s) ?? ""}
         >
-          {s.needsReview ? "Hình khớp, cần kiểm tra chữ" : "Gợi ý"} {codeOf(s.subBarcode)} · {evidence(s)}
+          {!s.needsReview ? "Gợi ý" : s.detailMatches ? "Hình khớp, cần kiểm tra chữ" : "AI gợi ý, cần kiểm tra"} {codeOf(s.subBarcode)} · {evidence(s)}
         </Typography.Text>
       ))}
     </Flex>
