@@ -34,7 +34,7 @@ Lỗi mạng/tin không còn đọc được không được xem là like; FLOOD
 
 ## So artwork (Phase 13)
 
-1. Model XFeat và LighterGlue được đóng kèm trong app; không cần tải model hoặc cài Python. Video cần FFmpeg (bộ cài Windows đã kèm sẵn; macOS/Linux phải tự cài).
+1. Model XFeat và LighterGlue được đóng kèm trong app; không cần tải model hoặc cài Python. Video cần FFmpeg (bộ cài Windows đã kèm sẵn; gói `.deb` cho Ubuntu tự cài kèm qua `apt`; macOS và bản Linux khác phải tự cài).
 2. Trang **Cài đặt**: nhập địa chỉ server Industry và đăng nhập.
 3. Trang **So artwork**: bấm *Lấy đơn và so ảnh*. App đọc chữ và trích đặc trưng XFeat trên ảnh,
    bản tách nền và các frame video. Ảnh gốc luôn được giữ để so; macOS ưu tiên Vision khi tách nền,
@@ -194,6 +194,16 @@ Trong data dir: `config.json`, `db/app.sqlite`, `sessions/` (0700), `media/origi
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [ROADMAP.md](ROADMAP.md)
 - [docs/adr/](docs/adr/)
+
+## Bản cài Ubuntu
+
+Cùng workflow trên build gói `.deb` (x86_64, Ubuntu 22.04 trở lên) và đính vào cùng release. Cài bằng `apt` để tự kéo theo FFmpeg và thư viện hệ thống:
+
+```bash
+sudo apt install ./<file>.deb
+```
+
+Chưa kiểm chứng trên máy Ubuntu thật.
 
 ## Bản cài Windows
 

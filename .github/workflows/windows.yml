@@ -1,6 +1,6 @@
-# Builds the Windows installer. It is not signed, and passing here does not mean the app was tried
-# on Windows.
-name: Windows installer
+# Builds the Windows and Ubuntu installers. They are not signed, and passing here does not mean the
+# app was tried on a real machine.
+name: Installers
 
 on:
   push:
@@ -78,22 +78,68 @@ jobs:
           path: src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
 
+  ubuntu:
+    # The oldest supported runner, so the package also installs on newer Ubuntu.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libssl-dev libxdo-dev libdbus-1-dev patchelf ffmpeg xvfb dbus-x11
+      - run: npm install -g pnpm@11.13.0
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: pnpm install --frozen-lockfile
+      - name: Fetch OCR models
+        run: node scripts/fetch-ocr-models.mjs
+      - name: Verify bundled OCR
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked artwork::ocr::portable --lib
+      - name: Read video frames with the system FFmpeg
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked reads_frames_from_a_video --lib -- --ignored
+      - run: pnpm tauri build --bundles deb
+      - name: Install the package and start the app
+        run: |
+          sudo apt-get install -y ./src-tauri/target/release/bundle/deb/*.deb
+          for file in det.onnx rec.onnx dict.txt; do
+            find /usr/lib -path "*/resources/ppocr/$file" | grep -q . || { echo "OCR $file was not installed"; exit 1; }
+          done
+          status=0
+          timeout 20 dbus-run-session -- xvfb-run -a industry-media-desktop || status=$?
+          [ "$status" -eq 124 ] || { echo "app exited early with $status"; exit 1; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: industry-media-ubuntu
+          path: src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: error
+
   release:
-    needs: build
-    if: github.ref == 'refs/heads/main'
+    needs: [build, ubuntu]
+    # A broken Ubuntu build must not hold back the Windows installer.
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: industry-media-windows
+          pattern: industry-media-*
+          path: installers
+          merge-multiple: true
       - run: >
-          gh release create "build-$GITHUB_RUN_NUMBER" *.exe
+          gh release create "build-$GITHUB_RUN_NUMBER" installers/*
           --repo "$GITHUB_REPOSITORY"
           --target "$GITHUB_SHA"
-          --title "Windows build $GITHUB_RUN_NUMBER"
-          --notes "Unsigned Windows installer. Not tried on a Windows machine."
+          --title "Build $GITHUB_RUN_NUMBER"
+          --notes "Unsigned installers: .exe for Windows, .deb for Ubuntu 22.04 or newer (x86_64). Not tried on a real machine."
           --latest
         env:
           GH_TOKEN: ${{ github.token }}
