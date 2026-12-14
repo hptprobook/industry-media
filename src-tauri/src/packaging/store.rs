@@ -143,7 +143,15 @@ pub async fn scan_result(db: &SqlitePool, id: &str, result: Result<String, &str>
     };
     sqlx::query("UPDATE packaging_results SET detected_code=?,reason=?,state=CASE WHEN manual_code IS NULL THEN ? ELSE 'ready' END,
         scan_version=? WHERE media_id=? AND state<>'uploaded' AND ignored=0")
-        .bind(code).bind(reason).bind(state).bind(super::order_id::VERSION).bind(id).execute(db).await?;
+        .bind(code).bind(reason).bind(state).bind(super::order_id::AI_VERSION).bind(id).execute(db).await?;
+    Ok(())
+}
+
+/// Lets the AI read again what the local OCR found no code on.
+pub async fn reread_without_code(db: &SqlitePool) -> AppResult<()> {
+    sqlx::query("UPDATE packaging_results SET scan_version=NULL WHERE scan_version=? AND detected_code IS NULL
+        AND manual_code IS NULL AND state<>'uploaded' AND ignored=0")
+        .bind(super::order_id::LOCAL_VERSION).execute(db).await?;
     Ok(())
 }
 
@@ -228,15 +236,16 @@ pub async fn counts(db: &SqlitePool, account: i64) -> AppResult<Counts> {
     Ok(sqlx::query_as(
         "SELECT
            COALESCE(SUM(m.download_status IN ('pending','downloading')),0) AS to_download,
-           COALESCE(SUM(m.download_status='completed' AND p.scan_version IS NOT ?1),0) AS to_scan,
+           COALESCE(SUM(m.download_status='completed' AND COALESCE(p.scan_version,'') NOT IN (?1,?3)),0) AS to_scan,
            COALESCE(SUM(m.download_status='completed' AND COALESCE(p.manual_code,p.detected_code) IS NOT NULL),0) AS to_upload
          FROM telegram_media m JOIN telegram_chats c ON c.account_id=m.account_id AND c.chat_id=m.chat_id
          LEFT JOIN packaging_results p ON p.media_id=m.id
          WHERE m.account_id=?2 AND c.workflow='packaging' AND c.monitored=1 AND m.mime_type LIKE 'image/%'
            AND COALESCE(p.ignored,0)=0 AND COALESCE(p.state,'pending')<>'uploaded'",
     )
-    .bind(super::order_id::VERSION)
+    .bind(super::order_id::LOCAL_VERSION)
     .bind(account)
+    .bind(super::order_id::AI_VERSION)
     .fetch_one(db)
     .await?)
 }

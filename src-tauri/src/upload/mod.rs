@@ -170,7 +170,7 @@ fn media_requirement(
     for file in &order.files {
         if chosen.is_none_or(|ids| ids.contains(&file.media_id)) && !slots.add(&file.mime_type) {
             return Some(
-                "Bộ artwork mỗi đơn tối đa 4 ảnh và 1 video; bỏ chọn media vượt giới hạn".into(),
+                "Bộ artwork mỗi đơn tối đa 5 ảnh và 2 video; bỏ chọn media vượt giới hạn".into(),
             );
         }
     }

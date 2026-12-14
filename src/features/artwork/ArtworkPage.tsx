@@ -58,13 +58,10 @@ function OrderList() {
   const overview = useArtworkOverview().data;
   const {
     mediaReady = 0,
-    mediaFailed = 0,
-    mediaRead = 0,
     mediaTotal = 0,
   } = overview?.counts ?? {};
   const syncing = overview?.syncing ?? false;
-  const readingText = syncing && mediaRead < mediaTotal;
-  const readingImages = syncing && mediaReady + mediaFailed < mediaTotal;
+  const reading = syncing && mediaReady < mediaTotal;
   const total = orders.data?.total ?? 0;
   const top = useRef<HTMLDivElement>(null);
   const showPage = (next: number) => {
@@ -101,7 +98,7 @@ function OrderList() {
         <OrderCard
           key={item.order.subBarcode}
           item={item}
-          reading={readingText || readingImages}
+          reading={reading}
           saving={confirm.isPending || confirmAll.isPending || reject.isPending}
           onReject={reject.mutate}
           onAnswer={confirm.mutate}
@@ -342,11 +339,8 @@ function PhotoTile({
           )}
         </>
       )}
-      {photo.aiNote == null && photo.needsReview && <Tag color="warning">{photo.detailMatches ? "Hình khớp, cần kiểm tra chữ" : "Cần kiểm tra chữ"}</Tag>}
+      {photo.aiNote == null && photo.needsReview && <Tag color="warning">Cần kiểm tra chữ</Tag>}
       {confirmed && <Tag color="success">Đã chọn</Tag>}
-      {!!photo.detailMatches && (
-        <Tag color="blue">{photo.detailMatches} điểm khớp</Tag>
-      )}
       {confirmed ? (
         <Button size="small" disabled={saving} onClick={onToggle}>
           Bỏ chọn

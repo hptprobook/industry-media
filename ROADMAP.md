@@ -15,9 +15,9 @@ Mỗi phase phải có acceptance criteria, tests và tài liệu. Không bắt 
 | 09 | Industry Upload Integration & Dry Run | 🔶 Upload tay + tự động theo đợt sau toàn bộ quét, Pending Approval + 👍 và dọn local; chế độ tự động mới chưa build/chưa thử server thật |
 | 10 | Media Processing | ⏳ Chưa có pipeline chuẩn hóa/nén file upload; tách nền phục vụ so ảnh đã có tại Phase 13 |
 | 11 | Manual Review Center | 🔶 Có chọn/xem lại media tại đơn và hộp upload; chưa có trung tâm review chuyên biệt |
-| 12 | OCR | 🔶 macOS dùng Vision; Windows/Linux dùng PP-OCRv6 medium đi kèm bộ cài; đã test trên ảnh mẫu tại máy macOS; chờ build và kiểm chứng Windows thật |
-| 13 | Artwork Synchronization & XFeat Matching (làm trước 07–12) | 🔶 XFeat-only + OCR, đã bỏ DINOv2/Candle; có tách nền portable; chất lượng trên đơn thật chưa đo đầy đủ |
-| 14 | Hybrid Recognition | ⏳ Chưa ghép đầy đủ barcode + OCR + XFeat; hiện ưu tiên OCR rồi XFeat fallback |
+| 12 | OCR | ➖ Đã gỡ OCR trên máy; mã trên ảnh đóng gói do AI ViLao đọc |
+| 13 | Artwork Synchronization & AI Matching (làm trước 07–12) | 🔶 Chỉ dùng AI ViLao (đã gỡ XFeat và OCR artwork); chất lượng và chi phí trên đơn thật chưa đo đầy đủ |
+| 14 | Hybrid Recognition | ❌ Bỏ: nhận diện artwork do AI làm |
 | 15 | System Tray, Background & Monitoring | 🔶 Có worker nền khi app mở, tự kiểm tra like/lấy đơn; chưa có tray hoặc tự khởi động cùng OS |
 | 16 | Production Hardening & Cross-platform Packaging | 🔶 Có DMG Intel và Apple Silicon; Windows đang chuẩn bị. Chưa kiểm chứng đầy đủ máy thật, ký phát hành/notarize và hardening |
 

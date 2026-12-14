@@ -11,7 +11,6 @@ export const configFixture: AppConfig = {
   retentionDays: 30,
   logLevel: "info",
   aiEnabled: false,
-  aiUrl: "http://127.0.0.1:11434",
   aiModel: null,
 };
 

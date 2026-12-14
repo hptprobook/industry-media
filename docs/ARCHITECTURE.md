@@ -134,20 +134,16 @@ cũ; app xoá `evidence/recognition/` khi khởi động. Quyết định cũ: [
 
 ## Phase 13 — Artwork matching
 
-- `local_features.rs`: XFeat ONNX qua RTen CPU, model nhúng trong binary. Không dùng Candle/DINOv2.
-- `sync.rs`: đọc hàng chờ Media, dùng lại thumbnail/OCR đã cache, trích XFeat trên ảnh và view tách nền.
-  OCR và XFeat dùng chung lần decode ảnh/2 frame video. Ghi summary/evidence tăng dần mỗi media.
-- `service.rs`: summary64 (mean-pool local descriptors, L2 normalize) chỉ lấy shortlist20, không làm
-  confidence. `detail_cache.rs`: yêu cầu MNN descriptor + ratio ambiguity xác minh độc lập, sau đó chỉ dùng correspondence chung với LighterGlue (six layers, confidence >0.1) + RANSAC trên tối đa ba frame có summary gần nhất cho từng artwork view;
-  bằng chứng phải có >=12 inliers, tỷ lệ >=35%, diện tích convex hull >=8% cả hai ảnh (không dùng bounding rectangle).
-- `matching.rs`: xét từng media độc lập; gộp OCR khớp chữ, XFeat geometry hợp lệ và media đã confirmed. Điểm hình học đã verified hiện trước; OCR-only là fallback. Media chưa khớp chữ vẫn được so XFeat trong shortlist riêng, kể cả khi cùng đơn đã có media khớp chữ.
-  Không dùng cutoff cosine0.6. `similarity` giữ ở DTO cho tương thích, trả null cho kết quả XFeat.
-- Bảng summary `artwork_embeddings`/`media_embeddings` vẫn giữ tên schema cũ, model_version dùng chung XFeat/LighterGlue và phiên bản view/cache; không đọc evidence của bản cũ.
-  Migration11 thêm `artwork_pair_scores`; media bị xoá sẽ mất evidence và không được ghi lại bởi late worker.
-  Cả Album và So artwork đọc chung evidence từ SQLite, không chạy model khi refresh page.
-- Cache descriptor JSON theo version ở artwork/detail; cache cũ và confirmation giữ nguyên.
-- Commands artwork_* giữ nguyên API; modelInstalled luôn true vì model đóng kèm.
-- Quyết định hiện tại: [ADR 0017](adr/0017-conservative-artwork-consensus.md), sửa [ADR 0016](adr/0016-lighterglue.md), kế thừa [ADR 0012](adr/0012-xfeat-only.md); [ADR 0011](adr/0011-artwork-matching-dinov2-candle.md) là lịch sử.
+Recognition is done by the ViLao vision model only ([ADR 0019](adr/0019-vilao-vision-model.md)).
+
+- `sync.rs`: refreshes the pending queue, downloads artwork, makes thumbnails and video frames, then asks the model.
+- `waiting.rs`: holds media back until there is enough for one question.
+- `ai.rs`: the questions, and the cache of readings and verdicts per model (`ai_reads`, `ai_pairs`).
+- `matching.rs`: the model's matches and the user's confirmations, ranked by the confidence it reported.
+  `identity_verified` is the gate for automatic upload: a match of at least 0.9 and, for artwork with
+  distinctive lettering, the same lettering read on the product (`personalization.rs`).
+- Nothing is recognized on this machine; there is no local OCR or model.
+- Tables of the removed XFeat/OCR matching stay in the database (migrations are not rewritten).
 
 ## Quản lý ảnh/video đã tải
 
@@ -166,11 +162,12 @@ cũ; app xoá `evidence/recognition/` khi khởi động. Quyết định cũ: [
 
 ## Batch automation (2026-12-09)
 
-`artwork::automation` runs only after the artwork worker finishes a full scan. A shared pipeline mutex
-serializes queue refresh, scan and batch execution. The barrier checks outstanding downloads, the exact
-set of local files, artwork/vector/OCR completion and errors. Automatic scans compare all candidates
-without the manual shortlist limit. Assignment resolves each file across all queued orders, retaining
-manual choices and rejections and holding strongest-evidence ties between different orders.
+`artwork::automation` runs only after the artwork worker finishes a full scan, and only with an AI
+model active. A shared pipeline mutex serializes queue refresh, scan and batch execution. While media
+are still gathering for one question the run ends in the `waiting` phase. The barrier checks
+outstanding downloads, the exact set of local files and artwork errors. Assignment resolves each file
+across all queued orders, retaining manual choices and rejections, holding ties between different
+orders and leaving matches that do not pass `identity_verified` to the user.
 
 The complete upload list is frozen before the first upload. `commands::upload::execute_upload` reuses
 receipts, approval, Telegram likes and local cleanup. Automatic uploads additionally refuse Review
@@ -184,19 +181,11 @@ Migration 18 adds `telegram_chats.workflow` (default `media`) and packaging resu
 
 `packaging::Handler` schedules an idempotent `packaging.scan` job in Category Upload. It waits for selected packaging-group history/downloads, scans a snapshot, and rechecks outstanding work/new photos before sending. The packaging mutex serializes scan/manual operations; the shared upload mutex serializes remote sends with Media. The automatic switch and active Telegram account are rechecked before each send.
 
-`artwork::ocr::read_blocks` exposes normalized text boxes from the installed PP-OCRv6 models on all platforms (`ocr/paddle.rs`). `packaging::order_id` associates exact code candidates with the OrderID label (including clipped labels); missing or conflicting candidates are retained for review. If a small label/value is missed, up to eight candidate-row strips are enlarged and read again; all observations are mapped back to original coordinates and merged, so conflicts remain review cases. Only label I/l confusion or missing I is tolerated, never changes to order-code digits. It does not infer a code from neighbouring photos. `packaging::store` groups by account/chat/Telegram grouped_id, or a single message when no album exists.
+Codes are read only by `Vilao`, both for the OrderID row and for a region boxed by hand: 30 photos per scan request (a photo left without an answer is asked alone). The order number is taken from the OrderID row (first row under GENERAL INFORMATION) and `order_id::from_ai` keeps it as printed, suffix included (`4271977225-2`). With AI off, photos stay unscanned and no pass is queued by itself; codes already read or typed can still be uploaded. Service errors (network, key, balance, model) leave photos unread and fail the pass after earlier-read photos upload; a bad answer holds that photo. Readings are marked `orderid-ai-v2`; codes left by the removed local OCR (`orderid-row-v3`) still count, and its photos without a code are read once more. A code is never inferred from neighbouring photos. `packaging::store` groups by account/chat/Telegram grouped_id, or a single message when no album exists.
 
 `upload::packaging` uses existing Industry detail/sub-item/media/upload endpoints. Exact pwOrderId lookup is followed by the current Package/Shipping status whitelist (`qc`, `shipped`), permissions and local file validation. It never calls complete/Pending Approval, QC reset or media deletion. Remote SHA-256 file names reconcile retries, including an uncertain upload response. Successful sends are stored transactionally as receipts. Files stay local; the review UI allows explicit photo selection and a manual code. Global Industry connection failures appear in job/page status and leave the album available for retry.
 
 Commands: `packaging_list`, `packaging_scan`, `packaging_upload`, `telegram_set_chat_workflow`. Configuration: `packagingAutoUploadEnabled`, default false, independent of the artwork switch. Runtime database migrations occur on the next launch; development tests use temporary databases only.
-
-## Multi-design artwork sheets (2026-12-09)
-
-`cutout::artwork_views` retains the original and optional design cutout, then adds up to four panels from `cutout::sheet`. The splitter works on a bounded 640px flat-background mask. It searches broad empty gutters horizontally/vertically, requires substantial content on both sides, rejects small dimension labels and keeps each panel's original background. It is conservative when a sheet has no clear gutter.
-
-Fresh artwork indexing, cached re-embedding, missing descriptor reconstruction and closer-look decoding share these views. Re-embedding/reconstruction prefer the existing full artwork JPEG over the thumbnail. The v3 feature version invalidates summaries/descriptors/pair scores without deleting manual confirmations or old files.
-
-`compare_views` budgets up to three photo/video frames per artwork view so newly added panels cannot evict a previously checked original pair. Normal still artwork has at most six views (original, cutout, four panels), hence at most18 geometric comparisons per media pair; every accepted pair still needs12 inliers,35% agreement and8% coverage. The stricter closer-look rule remains30 inliers/60% agreement. No acceptance by cosine and no changes to upload eligibility or automation barriers.
 
 ## Supplemental album photos (2026-12-09)
 
@@ -206,85 +195,28 @@ Migration19 adds `supplement_media` reservations and uploaded/synced receipts. R
 
 `IndustryClient::sync_media` maps to existing `PUT /media/sync-crm`, which sends the full active media set to CRM with preserveStatus=true. It never calls complete, QC reset or remote deletion. No PUT retries are automatic. Sync failure keeps files/receipts; a manual retry verifies remote names then resyncs without resending known photos. Confirmed sync authorizes local cleanup of exactly the confirmed selection. Supplemental receipts never populate uploaded_orders, avoiding accidental Pending Approval retries. Completion notification runs before album invalidation so it remains visible even when the album disappears after cleanup.
 
-## Cross-order media priority (2026-12-09)
+## Cross-order media priority
 
-`service::evidence_strength` is shared by final match ranking, Album suggestions and automatic ownership selection. Verified geometric inlier counts are primary. OCR character evidence is used only when no verified geometry is available, and does not break geometric ties across different remote order codes. Summary cosine remains shortlist-only; a media's rank within one order is never compared with ranks from other orders.
-
-Automation gathers every eligible pending-order candidate per unassigned media after the complete scan barrier, then selects the highest score. Different media in the same album may select different orders. A strongest-score tie between distinct pwOrderIds remains unassigned. Equal candidates for the same remote order are resolved by a stable sub-barcode key, avoiding iteration-dependent ownership. Existing confirmations and rejections are preserved; this change does not reshuffle already assigned/uploaded media or admit arbitrary pinned-order lookups to automatic upload.
+Automation gathers every pending-order candidate per unassigned media after the scan barrier and takes
+the most confident one (then the most shared words). Different media of one album may go to different
+orders. A tie between distinct pwOrderIds stays unassigned; equal candidates of one order resolve by
+sub-barcode. A media's rank within one order is never compared with ranks of other orders.
 
 ## Artwork assignment selection
 
-Migration20 stores `assignment_source` (manual/automatic), geometric inlier score and text fallback score on `artwork_confirmations`. Historical origins default to manual unless a matching system assignment audit is at least as recent as the confirmation. Uploaded/approved ownership stays protected.
-
-Exhaustive indexing clears replaceable automatic ownership in its matching snapshot so every order can be compared again. Assignment then recomputes those automatic choices under a SQLite writer transaction, resolves best order per media, sorts by shared evidence strength, and fills at most 4 images/1 video per pwOrderId (same-order subitems share capacity). Equal scores retain existing choices before stable media-id ordering; a cross-order tie remains unassigned. Unselected files retain their physical albums. The cap never supplies evidence to admit otherwise unqualified media.
+Migration20 stores `assignment_source` (manual/automatic) and the scores on `artwork_confirmations`. Uploaded/approved ownership stays protected. Assignment recomputes replaceable automatic choices under a SQLite writer transaction and fills at most 5 images/2 videos per pwOrderId (same-order subitems share capacity). Unselected files stay in their albums.
 
 `artwork/selection.rs` shares capacity with individual/bulk confirmation and Album assignment. An explicit manual choice can evict the weakest unsent automatic choice, never another manual/approved/uploaded choice. The main artwork uploader checks the exact chosen set before any remote writes and allows a valid subset of a legacy overfilled assignment. Packaging and supplement upload paths do not use this capacity rule.
 
 ## Personalized lettering acceptance
 
-Migration21 caches OCR strings per artwork panel, built from cached full JPEGs during indexing. Single designs use one identity. OCR engine invalidation also clears this cache. A missing cache falls back to the complete whole-picture text, never to geometry-only acceptance for readable personalized artwork.
+`personalization.rs` compares the lettering the model read on the artwork with what it read on the
+product, without edit-distance tolerance: unknown tokens, missing words, altered names or dates, or a
+mix of two designs do not pass. Exactness is deliberately conservative; such files stay for the user,
+and Media shows them as needing a check (still selectable, included in Khớp hết).
 
-`personalization.rs` verifies complete expected token sets against OCR without edit-distance tolerance. Entirely expected glued words may be segmented; unknown tokens, missing expected words, altered names/dates or a mixture of recipients from different panels cannot establish identity. Matching applies this independently per artwork picture in Album/UI/automatic candidate lists before geometry ranking. Artwork without meaningful lettering still uses the geometric checks. Existing geometry tests for unreadable personalized media now verify that descriptors may be cached while admission stays blocked.
+## Retained selections
 
-Automatic finish also checks personalized identity for already confirmed files and keeps the entire order out of the send batch if any chosen file is unverified. Manual ownership remains available for review instead of silently being removed. Exact OCR matching is deliberately conservative and can send legitimate files to manual review when recognition contains noise. Significant-word normalization is augmented by preserved short initials and rejoined vertical-letter runs.
-
-## Suspended sign hardware exclusion
-
-`cutout/hanging.rs` segments a substantial suspended face below an asymmetric wall mounting plate/arm. Analysis is bounded to512px; thresholding separates flat artwork foreground or dark hardware on a light photo background, then opening removes thin chain links. A sustained narrow side plate distinguishes the mounting arm from a circular face or ordinary rectangular frame. Fine face strokes are recovered within the independently seeded face bounds.
-
-Artwork/photo additional views contain only the face when confidently detected. The extractor also masks hardware on original frames while preserving their pixel coordinate system for localization/zoom. A mounting-plate detection without a separable face fills the detected hardware and its one-pixel morphology fringe with the median border background while retaining other image content. A small amount of remaining ink never causes an unmasked-original fallback, and small products are not erased wholesale. Images without a detected bracket keep the existing pipeline. This is conservative geometric detection for visible detached bracket/face assemblies, not a general learned segmentation guarantee for all fixtures/backgrounds.
-
-Feature version v9 hardware-mask invalidates summary/descriptor/pair evidence so older empty/unmasked descriptor caches are not reused. Migration22 clears derived OCR variants to rebuild them from the face-focused views. Original preview files are preserved, and the strict lettering/assignment-capacity checks still apply. Real cached dog/bakery versus loon photo/video regression rejects every checked view after exclusion (former32/13inliers become0); face self-matches remain verified.
-
-Verified lettering now ranks before geometry-only evidence across competing orders. Within the verified-lettering class, geometric inliers determine strength; an equal geometric score is not broken by text length. Automatic provenance stores geometric and verified-text scores separately, and explicit-choice capacity eviction uses the same priority.
-
-Group-photo acceptance permits multiple complete approved variants. Unique words must form coherent complete identity runs, and every observed word must belong to the completed variants. A simple union of two panel token bags is insufficient because it would accept swapped recipients. Unreadable/interleaved ambiguous OCR remains for review.
-
-Vertical single-letter OCR runs are rejoined before personalized verification, and Picture retains raw OCR instead of relying only on the old ≥3-character keyword list. Generic words such as FAMILY/HOME/WELCOME are consistency checks: they cannot create text-only admission or outrank geometric evidence as an identity. A generic-only match needs independent verified geometry; a partial/mismatched surname remains unverified. The regression set includes both ELITE BODIES vs39-point STRENGTH/POWER and PHAM/FAMILY vsPEYTON FAMILY.
-
-
-### Exact OCR recovery after geometric verification
-
-`artwork/identity_recheck.rs` runs after detail indexing and before automatic assignment. Only failed single-design identities with >=40 inliers, >=65% agreement and >=15% coverage qualify. Bounded line crops replace all name lines together; no line/name can be dropped merely to manufacture a match. The original artwork OCR anchors the identity and needs corroboration by a fresh full/crop reading. Photos need two complete matching readings; video frames vote separately and require a strict majority, at least two frames. Names and dates remain exact; no fuzzy suffix removal or cross-media album inheritance is used. Multi-design sheets retain existing per-panel validation.
-
-Migration `20261209000023` stores pair-specific recovery decisions including negative results. Source fingerprints bind raw artwork text, panel variants and media OCR; model and reader versions bind cache compatibility. `Matching` uses recovered words only while the same source and strong geometry remain valid, sharing evidence between review ranking, automatic assignment and the upload identity gate. Original OCR, confirmations and remote media are unchanged. Recovery errors retain unverified pairs for review.
-
-
-### Shared OCR on macOS, Windows and Linux
-
-`SystemTextReader` and `read_blocks` now route through the same PP-OCRv6 medium ONNX/rten backend on every target. `tauri.conf.json` bundles the pinned detector, recognizer, dictionary, license and checksums for macOS as well. Release model paths resolve from the app resource directory, without relying on the source checkout. Apple Vision remains only for foreground segmentation in cutout.
-
-The `ocr-engine` marker now applies to macOS too. An engine change transaction clears artwork_texts, artwork_text_variants, media_texts and artwork_identity_rechecks, including negative recheck decisions, while retaining confirmations, upload receipts, Telegram media and geometric evidence. Existing Windows/Linux markers stay compatible, so their cache is not unnecessarily cleared. Local tests verify reset-once behavior and preservation of a manual choice.
-
-
-Video sampling now uses two frames at25% and75% of duration; the single preview uses the first of these. OCR and geometry share those two decoded frames. Exact OCR recovery requires both frames to agree when both decode successfully (a lone decoded video frame cannot satisfy its minimum of two). Migration24 invalidates only video-derived text, summaries, pair scores and identity rechecks; per-video feature cache keys include the sampling count so old six-frame descriptors cannot leak into the new pass. Photo/artwork caches and ownership/receipts are preserved.
-
-
-### Remaining neon and repeated-object misses (December 9)
-
-Single-design identity uses meaningful raw artwork OCR as its reference, so a damaged crop cannot replace OPEN with PEN or Cooper with Coopers. Exact whole-token concatenation tolerates OCR spacing and apostrophes only when the complete ordered letters/digits agree. Multi-design sheets retain independent panel identities.
-
-Media descriptors keep parent links for additional separated product components. The bounded white-background component splitter removes one-pixel bridges for component detection, then restores each component's own fringe. At most four substantial components are considered. A group contributes evidence only if every component verifies against the same artwork view; the weakest component score is retained. Original/product views remain available. Video still decodes only two frames; these crops do not introduce additional timestamps.
-
-Closer-look reconstructs the same raw/product/component view ordering before applying a feature index or crop coordinates. Component fragments cannot independently enter closer-look and bypass the complete-group check. Feature version v9 invalidates earlier geometry evidence.
-
-
-### Reflective metal and Album lettering review
-
-Vision foreground cutouts preserve pale foreground material. When most selected pixels are pale neutral material, the additional product view inverts luminance inside the subject mask; outside remains white. This aligns silver emblems with dark design drawings without discarding their reflective faces. Original frames remain comparison inputs. Feature version v10-silver-subject invalidates geometry caches; OCR and manual choices are preserved.
-
-Album suggestions include a separate `needsReview` group when geometry verifies but exact lettering does not. These candidates appear with “Hình khớp, cần kiểm tra chữ”, sort after fully verified candidates and are excluded from the bulk suggested-assignment buttons. They never enter Matching::ranked or automatic ownership/upload. A manual selection is still required; incomplete/conflicting names do not become automatically verified.
-
-
-### Exact rectified proof for missed single-word lettering
-
-A separate `rectified-single-design-v1` proof fills a detector omission on a single-design sheet. It cannot replace meaningful text detected on the original full artwork. The cleaned design must have one confident complete single-word identity and agree with a whole-design reading. The media pair must already satisfy normal geometry. Per-product projection only locates OCR; it cannot create or increase geometric evidence. Small crops normalize resolution before alignment. Bounded ink-valley splits propose near-touching objects, and every proposed product in every decoded frame must independently align and return the entire exact word in two distinct OCR bands. There are no spelling aliases or fuzzy name changes. Both video frames remain mandatory.
-
-These decisions use the existing pair cache with a separate reader version and the original text/model fingerprint. Existing strong line-crop rereads keep their original geometry requirement. A valid rectified proof is shared by normal ranked suggestions and the automatic upload identity gate; failures retain Album lettering review.
-
-
-### Media review and retained selections
-
-Media uses a display-only merge of normal ranked matches and geometry-verified lettering-review candidates, with `needsReview` on each file. Review files remain manually selectable but are excluded from Khớp hết and automatic assignment/upload; those paths continue to use strict ranked/identity verification. Already chosen orders sort first. Completed assigned files remain visible even before OCR/features finish. If queue refresh removed an assigned order, the retained assignment appears as a pinned, non-automatic display entry with its stored order code; remote status/artwork metadata are not inferred.
-
-Failed photo geometry has a bounded binary128 product-view comparison. Component groups still require every sibling to verify against the same reference and retain the weakest score. Photo pair-policy keys invalidate old misses without invalidating compatible descriptors, video evidence or valid previous matches. Binary descriptors are cached per media and cleaned with it. A geometry-only result does not verify lettering.
+`store::orders` also lists orders that left the pending queue while chosen local media are still
+there, as pinned entries with the stored order codes. They are outside automatic assignment and
+upload; remote status and artwork metadata are not inferred.

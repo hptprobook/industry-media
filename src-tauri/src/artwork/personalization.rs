@@ -271,26 +271,3 @@ mod tests {
         assert!(verify(&variants, "MAB Associate of the Year 2025 Jeff Haidex").is_none());
     }
 }
-
-#[cfg(test)]
-#[tokio::test]
-#[ignore = "requires PERSONALIZATION_ARTWORK; read-only real sheet OCR"]
-async fn real_two_recipient_sheet_preserves_separate_identities() {
-    use super::ocr::{SystemTextReader, TextReader};
-    let bytes = std::fs::read(std::env::var("PERSONALIZATION_ARTWORK").unwrap()).unwrap();
-    let image = super::frames::decode(&bytes).unwrap();
-    let panels = super::cutout::text_panels(&image);
-    assert!(
-        panels.len() >= 2,
-        "the two designs must have separate OCR identities"
-    );
-    let mut variants = Vec::new();
-    for panel in panels {
-        variants.push(SystemTextReader.read_artwork(vec![panel]).await.unwrap());
-    }
-    println!("separate panel OCR: {variants:?}");
-    assert!(verify(&variants, "Dan Feist Extra Mile Award 2026 Adam Cogdill").is_some());
-    assert!(verify(&variants, "MAB Associate of the Year 2026 Jeff Haidex").is_some());
-    assert!(verify(&variants, "Dan Feist Extra Mile Award 2026 Jeff Haidex").is_none());
-    assert!(verify(&variants, "MAB Associate of the Year 2026 Adam Cogdill").is_none());
-}

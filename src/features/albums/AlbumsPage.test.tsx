@@ -86,9 +86,9 @@ describe("AlbumsPage", () => {
       orders: [{ subBarcode: "SB-1", pwOrderId: "4233607945-ITC", picture: null }],
       items: [{ key: "m2", chatTitle: "Media", messageDate: "2026-12-09T10:00:00Z", caption: "", downloading: 0, failed: 0,
         files: [{ mediaId: "m2", mimeType: "image/jpeg", assigned: null,
-          suggestions: [{ ...suggestion, detailMatches: 21, needsReview: true }] }] }] });
+          suggestions: [{ ...suggestion, needsReview: true }] }] }] });
     render(<AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><AlbumsPage /></AppProviders>);
-    expect(await screen.findByText(/Hình khớp, cần kiểm tra chữ 4233607945-ITC/)).toBeTruthy();
+    expect(await screen.findByText(/AI gợi ý, cần kiểm tra 4233607945-ITC/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /file gợi ý cho/ })).toBeNull();
     expect(mocks.albumAssign).not.toHaveBeenCalled();
   });

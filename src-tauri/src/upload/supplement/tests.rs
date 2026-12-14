@@ -374,7 +374,7 @@ async fn old_approval_cleanup_cannot_delete_a_photo_waiting_for_supplement_sync(
     let input = f.checked(&["one"]).await;
     f.send(&input).await.unwrap();
     sqlx::query("INSERT INTO artwork_confirmations(media_id,sub_barcode,pw_order_id,model_version) VALUES('one','SB1',?,?)")
-        .bind(CODE).bind(crate::artwork::local_features::VERSION).execute(&f.db).await.unwrap();
+        .bind(CODE).bind(crate::artwork::store::MODEL_VERSION).execute(&f.db).await.unwrap();
     sqlx::query("INSERT INTO uploaded_media(media_id,pw_order_id,approved) VALUES('one',?,1)")
         .bind(CODE)
         .execute(&f.db)

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-video-frames"
+description = "Enables the ai_video_frames command without any pre-configured scope."
+commands.allow = ["ai_video_frames"]
+
+[[permission]]
+identifier = "deny-ai-video-frames"
+description = "Denies the ai_video_frames command without any pre-configured scope."
+commands.deny = ["ai_video_frames"]

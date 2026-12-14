@@ -3,8 +3,8 @@ use crate::core::{AppError, AppResult};
 use sqlx::{Sqlite, Transaction};
 use std::collections::HashSet;
 
-pub const MAX_IMAGES: usize = 4;
-pub const MAX_VIDEOS: usize = 1;
+pub const MAX_IMAGES: usize = 5;
+pub const MAX_VIDEOS: usize = 2;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Slots {
     pub images: usize,
@@ -25,7 +25,7 @@ impl Slots {
 }
 pub fn problem() -> AppError {
     AppError::Validation(
-        "Bộ artwork mỗi đơn tối đa 4 ảnh và 1 video; bỏ gán media sai trước khi chọn thêm".into(),
+        "Bộ artwork mỗi đơn tối đa 5 ảnh và 2 video; bỏ gán media sai trước khi chọn thêm".into(),
     )
 }
 /// Serialize every assignment mutation before reading capacities (SQLite writer lock).
@@ -109,41 +109,42 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
-        for i in 0..8 {
+        for i in 0..11 {
             sqlx::query("INSERT INTO telegram_media(id,account_id,chat_id,message_id,message_date,media_type,mime_type,download_status) VALUES(?,1,2,?,'2026-12-09','photo',?,'completed')")
-                .bind(format!("m{i}")).bind(i).bind(if i>=6 {"video/mp4"}else{"image/jpeg"}).execute(&db).await.unwrap();
+                .bind(format!("m{i}")).bind(i).bind(if i>=8 {"video/mp4"}else{"image/jpeg"}).execute(&db).await.unwrap();
         }
-        for i in 0..4 {
+        for i in 0..5 {
             store::confirm(&db, &format!("m{i}"), "A", 1, None)
                 .await
                 .unwrap();
         }
-        assert!(store::confirm(&db, "m4", "B", 1, None).await.is_err());
+        assert!(store::confirm(&db, "m5", "B", 1, None).await.is_err());
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM artwork_confirmations")
                 .fetch_one(&db)
                 .await
                 .unwrap(),
-            4
+            5
         );
         // Manual confirmation of the same existing file does not consume another slot.
         store::confirm(&db, "m0", "B", 1, None).await.unwrap();
-        sqlx::query("UPDATE artwork_confirmations SET assignment_source='automatic',assignment_points=12 WHERE media_id='m3'").execute(&db).await.unwrap();
-        store::confirm(&db, "m4", "B", 1, None).await.unwrap();
+        sqlx::query("UPDATE artwork_confirmations SET assignment_source='automatic',assignment_points=12 WHERE media_id='m4'").execute(&db).await.unwrap();
+        store::confirm(&db, "m5", "B", 1, None).await.unwrap();
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM artwork_confirmations WHERE media_id='m3'"
+                "SELECT count(*) FROM artwork_confirmations WHERE media_id='m4'"
             )
             .fetch_one(&db)
             .await
             .unwrap(),
             0
         );
-        store::confirm(&db, "m6", "A", 1, None).await.unwrap();
-        assert!(store::confirm(&db, "m7", "B", 1, None).await.is_err());
+        store::confirm(&db, "m8", "A", 1, None).await.unwrap();
+        store::confirm(&db, "m9", "A", 1, None).await.unwrap();
+        assert!(store::confirm(&db, "m10", "B", 1, None).await.is_err());
         // Explicit bulk choices must fail together; no partial assignment or manual eviction.
         assert!(
-            store::confirm_all(&db, "A", &[("m5", 1, None), ("m7", 2, None)])
+            store::confirm_all(&db, "A", &[("m6", 1, None), ("m10", 2, None)])
                 .await
                 .is_err()
         );
@@ -152,7 +153,7 @@ mod tests {
                 .fetch_one(&db)
                 .await
                 .unwrap(),
-            5
+            7
         );
     }
     #[tokio::test]

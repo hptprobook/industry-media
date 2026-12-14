@@ -41,18 +41,10 @@ chacha20poly1305 = "0.10"
 getrandom = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff"] }
 imageproc = { version = "0.27", default-features = false }
-# XFeat local features use the portable Rust ONNX runtime.
 sha2 = "0.10"
-rten = "0.28.0"
-# PP-OCR runs on the same runtime; this reads its outputs.
-rten-tensor = "0.28.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
-# Vision is retained for product foreground masks; OCR uses bundled PP-OCRv6.
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSIndexSet", "NSString"] }
-objc2-vision = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "VNGenerateForegroundInstanceMaskRequest", "VNObservation", "VNRequest", "VNRequestHandler", "VNTypes"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
@@ -70,16 +62,6 @@ opt-level = 3
 [profile.dev.package.imageproc]
 opt-level = 3
 
-[profile.dev.package.rten]
-opt-level = 3
-[profile.dev.package.rten-gemm]
-opt-level = 3
-[profile.dev.package.rten-tensor]
-opt-level = 3
-[profile.dev.package.rten-simd]
-opt-level = 3
-[profile.dev.package.rten-vecmath]
-opt-level = 3
 [profile.dev.package.nalgebra]
 opt-level = 3
 
@@ -91,17 +73,7 @@ opt-level = "s"
 panic = "unwind"
 strip = true
 
-# Inference and pixel loops are optimised for speed; at "s" reading text takes twice as long.
-[profile.release.package.rten]
-opt-level = 3
-[profile.release.package.rten-gemm]
-opt-level = 3
-[profile.release.package.rten-tensor]
-opt-level = 3
-[profile.release.package.rten-simd]
-opt-level = 3
-[profile.release.package.rten-vecmath]
-opt-level = 3
+# Pixel loops are optimised for speed.
 [profile.release.package.image]
 opt-level = 3
 [profile.release.package.imageproc]

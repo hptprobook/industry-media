@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-pick-design"
+description = "Enables the ai_pick_design command without any pre-configured scope."
+commands.allow = ["ai_pick_design"]
+
+[[permission]]
+identifier = "deny-ai-pick-design"
+description = "Denies the ai_pick_design command without any pre-configured scope."
+commands.deny = ["ai_pick_design"]

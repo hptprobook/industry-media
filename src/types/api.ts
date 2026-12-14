@@ -18,7 +18,6 @@ export interface AppConfig {
   retentionDays: number;
   logLevel: LogLevel;
   aiEnabled: boolean;
-  aiUrl: string;
   aiModel: string | null;
 }
 
@@ -28,6 +27,25 @@ export type ConfigUpdate = Partial<Omit<AppConfig, "version" | "industryBaseUrl"
   /** `""` clears the model. */
   aiModel?: string;
 };
+
+export interface AiCost {
+  inputTokens: number;
+  outputTokens: number;
+  elapsedMs: number;
+}
+
+export interface AiPick {
+  /** 1-based position of the matching design; 0 when none fits. */
+  choice: number;
+  confidence: number;
+  reason: string;
+}
+
+export interface AiPicks {
+  /** One per product, in order; `null` when the model gave no usable answer for it. */
+  picks: (AiPick | null)[];
+  cost: AiCost;
+}
 
 export interface AiTest {
   text: string;
@@ -183,7 +201,12 @@ export type IndustrySession =
       canReadOrders: boolean;
       canUploadMedia: boolean;
     }
-  | { state: "unverified"; userId: string; expiresAt: number | null; errorCode: string };
+  | {
+      state: "unverified";
+      userId: string;
+      expiresAt: number | null;
+      errorCode: string;
+    };
 
 export interface IndustryLoginInput {
   email: string;
@@ -367,13 +390,7 @@ export interface LibraryPage {
 }
 
 export type JobCategory =
-  | "telegram_sync"
-  | "download"
-  | "artwork_index"
-  | "image_processing"
-  | "video_processing"
-  | "upload"
-  | "cleanup";
+  "telegram_sync" | "download" | "artwork_index" | "image_processing" | "video_processing" | "upload" | "cleanup";
 
 export type JobState = "pending" | "running" | "completed" | "failed" | "cancelled";
 
@@ -429,10 +446,8 @@ export interface ArtworkCounts {
   confirmedTop1: number;
   confirmedTop5: number;
   mediaTotal: number;
+  /** Media the active AI model was asked about. */
   mediaReady: number;
-  mediaFailed: number;
-  /** Media whose text was read, or could not be. */
-  mediaRead: number;
 }
 
 export interface AutomationStatus {
@@ -448,7 +463,6 @@ export interface AutomationStatus {
 }
 
 export interface ArtworkOverview {
-  modelInstalled: boolean;
   ffmpegFound: boolean;
   syncing: boolean;
   syncError: string | null;
@@ -456,6 +470,8 @@ export interface ArtworkOverview {
   counts: ArtworkCounts;
   /** `[error code, number of pictures]` */
   errors: [string, number][];
+  /** Media held back until there is enough to ask the AI about. */
+  aiWaiting: { pictures: number; since: number } | null;
 }
 
 export interface ArtworkOrder {
@@ -469,13 +485,12 @@ export interface ArtworkOrder {
 }
 
 export interface ArtworkPhoto {
-  /** The local AI's reason, when it suggested this photo. */
+  /** The AI's reason, when it suggested this photo. */
   aiNote?: string | null;
   needsReview?: boolean;
-  detailMatches?: number | null;
   mediaId: string;
   rank: number;
-  /** Compatibility field; XFeat reports geometric matches instead. */
+  /** Confidence the AI reported, 0 to 1. */
   similarity: number | null;
   /** Words of the artwork read in this media. */
   words: string[];
@@ -491,7 +506,7 @@ export interface ArtworkPhoto {
 export interface ArtworkOrderMatch {
   order: ArtworkOrder;
   artwork: string[];
-  /** Words read in the artwork. Not empty: photos are matched by text only. */
+  /** Words read in the artwork. Empty when the artwork has no lettering the AI read. */
   words: string[];
   photos: ArtworkPhoto[];
   /** Media the user marked as wrong for this order. */
@@ -527,14 +542,17 @@ export interface AlbumAssigned {
 
 export interface AlbumSuggestion {
   needsReview?: boolean;
-  detailMatches?: number | null;
   subBarcode: string;
   similarity: number | null;
   words: string[];
 }
 
 export interface AlbumFile {
-  supplement?: { pwOrderId: string; state: "reserved" | "uploaded" | "synced"; error: string | null } | null;
+  supplement?: {
+    pwOrderId: string;
+    state: "reserved" | "uploaded" | "synced";
+    error: string | null;
+  } | null;
   mediaId: string;
   mimeType: string;
   assigned: AlbumAssigned | null;
@@ -618,7 +636,11 @@ export interface OrderMedia {
   siblings: MediaRef[];
 }
 
-export interface PackagingIgnoreInput { albumKey: string; mediaIds: string[]; ignored: boolean }
+export interface PackagingIgnoreInput {
+  albumKey: string;
+  mediaIds: string[];
+  ignored: boolean;
+}
 export interface PackagingPhoto {
   ignored: boolean;
   mediaId: string;
@@ -637,7 +659,17 @@ export interface PackagingAlbum {
   photos: PackagingPhoto[];
 }
 export interface PackagingOverview {
-  status: { running: boolean; phase: string; total: number; scanned: number; ready: number; uploaded: number; failed: number; held: number; message: string | null };
+  status: {
+    running: boolean;
+    phase: string;
+    total: number;
+    scanned: number;
+    ready: number;
+    uploaded: number;
+    failed: number;
+    held: number;
+    message: string | null;
+  };
   albums: { items: PackagingAlbum[]; total: number };
   /** Photos uploaded by hand that are still waiting or being sent. */
   queue: PackagingQueued[];
@@ -646,9 +678,21 @@ export interface PackagingOverview {
   counts: { toDownload: number; toScan: number; toUpload: number };
 }
 export type PackagingStep = "download" | "scan";
-export interface PackagingQueued { mediaId: string; albumKey: string; orderCode: string; sending: boolean }
-export interface PackagingManualInput { albumKey: string; orderCode: string; mediaIds: string[] }
-export interface PackagingManualResult { uploaded: string[]; failed: [string, string][] }
+export interface PackagingQueued {
+  mediaId: string;
+  albumKey: string;
+  orderCode: string;
+  sending: boolean;
+}
+export interface PackagingManualInput {
+  albumKey: string;
+  orderCode: string;
+  mediaIds: string[];
+}
+export interface PackagingManualResult {
+  uploaded: string[];
+  failed: [string, string][];
+}
 
 export interface SupplementInput {
   expectedFingerprint?: string;
@@ -674,6 +718,12 @@ export interface SupplementOutcome {
 }
 
 /** Fractions of the photo's width and height, from its top-left corner. */
-export interface PackagingPoint { x: number; y: number }
+export interface PackagingPoint {
+  x: number;
+  y: number;
+}
 /** Corners of the boxed part: top-left, top-right, bottom-right, bottom-left. */
-export interface PackagingRegionInput { mediaId: string; corners: PackagingPoint[] }
+export interface PackagingRegionInput {
+  mediaId: string;
+  corners: PackagingPoint[];
+}

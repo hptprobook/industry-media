@@ -39,10 +39,6 @@ jobs:
         with:
           workspaces: src-tauri
       - run: pnpm install --frozen-lockfile
-      - name: Fetch OCR models
-        run: node scripts/fetch-ocr-models.mjs
-      - name: Verify bundled Windows OCR
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked artwork::ocr::portable --lib
       - name: Fetch FFmpeg
         shell: pwsh
         run: |
@@ -83,9 +79,6 @@ jobs:
             & "$env:LOCALAPPDATA\Industry Media\ffmpeg\$tool.exe" -version
             if ($LASTEXITCODE -ne 0) { throw "installed $tool does not run" }
           }
-          foreach ($file in 'det.onnx', 'rec.onnx', 'dict.txt') {
-            if (-not (Test-Path "$env:LOCALAPPDATA\Industry Media\resources\ppocr\$file")) { throw "OCR $file was not installed" }
-          }
       - uses: actions/upload-artifact@v7
         with:
           name: industry-media-windows
@@ -113,19 +106,12 @@ jobs:
         with:
           workspaces: src-tauri
       - run: pnpm install --frozen-lockfile
-      - name: Fetch OCR models
-        run: node scripts/fetch-ocr-models.mjs
-      - name: Verify bundled OCR
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked artwork::ocr::portable --lib
       - name: Read video frames with the system FFmpeg
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked reads_frames_from_a_video --lib -- --ignored
       - run: pnpm tauri build --bundles deb
       - name: Install the package and start the app
         run: |
           sudo apt-get install -y ./src-tauri/target/release/bundle/deb/*.deb
-          for file in det.onnx rec.onnx dict.txt; do
-            find /usr/lib -path "*/resources/ppocr/$file" | grep -q . || { echo "OCR $file was not installed"; exit 1; }
-          done
           status=0
           timeout 20 dbus-run-session -- xvfb-run -a industry-media-desktop || status=$?
           [ "$status" -eq 124 ] || { echo "app exited early with $status"; exit 1; }

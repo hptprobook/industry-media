@@ -77,8 +77,8 @@ impl Drop for RunGuard {
 
 pub async fn enabled(state: &AppState) -> bool {
     let c = state.config.read().await;
-    // With a local AI model the user confirms every match before anything is uploaded.
-    c.auto_upload_enabled && !c.dry_run && !c.ai_enabled
+    // The AI does the recognising, so without it there is nothing to upload.
+    c.auto_upload_enabled && !c.dry_run && c.active_ai_model().is_some()
 }
 
 pub async fn work_pending(db: &SqlitePool) -> AppResult<bool> {
@@ -100,7 +100,7 @@ pub async fn downloaded_ids(db: &SqlitePool) -> AppResult<BTreeSet<String>> {
 }
 
 pub async fn ready(db: &SqlitePool, before: &BTreeSet<String>) -> AppResult<bool> {
-    // New media downloaded while scanning needs a new complete pass, including geometry.
+    // New media downloaded while scanning needs a new complete pass.
     if work_pending(db).await? || downloaded_ids(db).await? != *before {
         return Ok(false);
     }
@@ -109,31 +109,9 @@ pub async fn ready(db: &SqlitePool, before: &BTreeSet<String>) -> AppResult<bool
         || counts.pictures_failed > 0
         || counts.pictures_unsupported > 0
         || counts.orders_without_artwork > 0
-        || counts.media_failed > 0
-        || counts.media_ready < counts.media_total
     {
         return Err(AppError::Validation(
-            "Có artwork/media chưa phân tích thành công; chưa upload đợt này".into(),
-        ));
-    }
-    // An OCR error is not the same as successfully finding no text.
-    let unread = store::unread_media(db).await?;
-    if !unread.is_empty() {
-        return Err(AppError::Validation(
-            "Có media chưa đọc chữ thành công; chưa upload đợt này".into(),
-        ));
-    }
-    let unread_artwork: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM artwork_refs r
-         JOIN artwork_files f ON f.url=r.url
-         LEFT JOIN artwork_texts t ON t.sha256=f.sha256
-         WHERE t.sha256 IS NULL)",
-    )
-    .fetch_one(db)
-    .await?;
-    if unread_artwork {
-        return Err(AppError::Validation(
-            "Có artwork chưa đọc chữ thành công; chưa upload đợt này".into(),
+            "Có artwork chưa tải thành công; chưa upload đợt này".into(),
         ));
     }
     Ok(true)
@@ -171,13 +149,18 @@ struct Candidate {
     pw_order_id: String,
     rank: u32,
     words: Vec<String>,
-    detail_matches: usize,
+    /// Confidence of the model, in percent.
+    confidence: u32,
 }
 
 impl Candidate {
-    fn strength(&self) -> (usize, usize, usize) {
-        super::service::evidence_strength(Some(self.detail_matches), &self.words)
+    fn strength(&self) -> (u32, usize) {
+        (self.confidence, word_chars(&self.words))
     }
+}
+
+fn word_chars(words: &[String]) -> usize {
+    words.iter().map(|w| w.chars().count()).sum()
 }
 
 /// Resolve across ALL orders, not the first order/card/page that has a match. Equal strongest
@@ -246,7 +229,7 @@ async fn assign(db: &SqlitePool) -> AppResult<()> {
                     pw_order_id: pw.clone(),
                     rank: found.rank,
                     words: found.words,
-                    detail_matches: found.detail_matches.unwrap_or(0),
+                    confidence: (found.similarity.unwrap_or(0.0) * 100.0).round() as u32,
                 });
         }
     }
@@ -263,6 +246,11 @@ async fn assign(db: &SqlitePool) -> AppResult<()> {
             ambiguous += 1;
             continue;
         };
+        // A doubtful match stays a suggestion for the user.
+        if !matching.identity_verified(&best.sub_barcode, &best.media_id) {
+            ambiguous += 1;
+            continue;
+        }
         winners.push((best, media.info.mime_type.clone()));
     }
     winners.sort_by(|a, b| {
@@ -294,8 +282,8 @@ async fn assign(db: &SqlitePool) -> AppResult<()> {
              WHERE m.id=?1 AND m.download_status='completed' AND NOT EXISTS(SELECT 1 FROM packaging_results p WHERE p.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id) AND NOT EXISTS
                  (SELECT 1 FROM artwork_rejections r WHERE r.media_id=m.id AND r.sub_barcode=o.sub_barcode)
              ON CONFLICT(media_id) DO NOTHING")
-            .bind(&best.media_id).bind(&best.sub_barcode).bind(best.rank).bind(super::local_features::VERSION)
-            .bind(best.detail_matches as i64).bind(best.words.iter().map(|w|w.chars().count()).sum::<usize>() as i64).execute(&mut *tx).await?;
+            .bind(&best.media_id).bind(&best.sub_barcode).bind(best.rank).bind(store::MODEL_VERSION)
+            .bind(best.confidence).bind(word_chars(&best.words) as i64).execute(&mut *tx).await?;
         if written.rows_affected() > 0 {
             sqlx::query("INSERT INTO audit_events(id,actor,action,target,detail) VALUES(?,'system','automation.assigned',?,?)")
                 .bind(uuid::Uuid::new_v4().to_string()).bind(&best.media_id).bind(serde_json::to_string(&best).map_err(|e|AppError::Internal(e.to_string()))?).execute(&mut *tx).await?;
@@ -479,73 +467,36 @@ async fn checked_upload(
 mod tests {
     use super::*;
 
-    fn candidate(order: &str, words: &[&str], points: usize) -> Candidate {
+    fn candidate(order: &str, words: &[&str], confidence: u32) -> Candidate {
         Candidate {
             media_id: "m".into(),
             sub_barcode: order.into(),
             pw_order_id: order.into(),
             rank: 1,
             words: words.iter().map(|s| (*s).into()).collect(),
-            detail_matches: points,
+            confidence,
         }
     }
 
     #[test]
     fn compares_all_orders_and_does_not_resolve_ties_by_iteration_order() {
-        let weak = candidate("A", &[], 12);
-        let strong = candidate("B", &[], 60);
+        let weak = candidate("A", &[], 90);
+        let strong = candidate("B", &[], 99);
         assert_eq!(choose(vec![weak, strong.clone()]).unwrap().pw_order_id, "B");
-        assert!(choose(vec![strong, candidate("A", &[], 60)]).is_none());
+        assert!(choose(vec![strong, candidate("A", &[], 99)]).is_none());
+        let named = candidate("A", &["MASON"], 95);
         assert_eq!(
-            choose(vec![candidate("A", &["MASON"], 0), candidate("B", &[], 60)])
+            choose(vec![named, candidate("B", &[], 95)])
                 .unwrap()
                 .pw_order_id,
             "A"
-        );
-        assert_eq!(
-            choose(vec![
-                candidate("A", &["MASON"], 60),
-                candidate("B", &[], 60)
-            ])
-            .unwrap()
-            .pw_order_id,
-            "A"
-        );
-        assert_eq!(
-            choose(vec![
-                candidate("A", &["MASON"], 0),
-                candidate("B", &["MASON", "SMITH"], 0)
-            ])
-            .unwrap()
-            .pw_order_id,
-            "B"
         );
         assert!(choose(vec![]).is_none());
     }
 
     #[test]
-    fn verified_identity_precedes_geometry_and_iteration_rank() {
-        let mut weaker = candidate("A", &["MASON", "SMITH"], 12);
-        weaker.rank = 1;
-        let mut stronger = candidate("B", &[], 60);
-        stronger.rank = 99;
-        assert_eq!(
-            choose(vec![weaker.clone(), stronger.clone()])
-                .unwrap()
-                .pw_order_id,
-            "A"
-        );
-        assert_eq!(choose(vec![stronger, weaker]).unwrap().pw_order_id, "A");
-        assert!(choose(vec![
-            candidate("A", &["MASON"], 0),
-            candidate("B", &["SMITH"], 0)
-        ])
-        .is_none());
-    }
-
-    #[test]
     fn same_remote_order_is_not_an_ambiguity() {
-        let a = candidate("A", &[], 30);
+        let a = candidate("A", &[], 95);
         let mut b = a.clone();
         b.sub_barcode = "other-item".into();
         let expected = a.sub_barcode.clone();
@@ -567,6 +518,10 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
+        sqlx::query("INSERT INTO ai_state(id, model) VALUES (1, 'test')")
+            .execute(&db)
+            .await
+            .unwrap();
         (dir, db)
     }
 
@@ -581,10 +536,60 @@ mod tests {
         .execute(db)
         .await
         .unwrap();
-        store::save_media(db, id, Ok(&[vec![1.0, 0.0]]))
+    }
+
+    async fn order(db: &SqlitePool, codes: &[&str]) {
+        let orders: Vec<_> = codes
+            .iter()
+            .map(|code| store::NewOrder {
+                sub_barcode: (*code).into(),
+                pw_order_id: Some((*code).into()),
+                order_name: None,
+                product_type: None,
+                sku: None,
+                refs: vec![("design", format!("https://example.com/{code}.png"))],
+            })
+            .collect();
+        store::replace_orders(db, &orders).await.unwrap();
+        for code in codes {
+            store::save_cached(db, &format!("https://example.com/{code}.png"), code)
+                .await
+                .unwrap();
+            read(db, &format!("art:{code}"), "").await;
+        }
+    }
+
+    async fn read(db: &SqlitePool, key: &str, text: &str) {
+        sqlx::query("INSERT OR REPLACE INTO ai_reads(key, model, text) VALUES (?, 'test', ?)")
+            .bind(key)
+            .bind(text)
+            .execute(db)
             .await
             .unwrap();
-        store::save_media_text(db, id, Ok("")).await.unwrap();
+    }
+
+    async fn answer(db: &SqlitePool, sha: &str, id: &str, confidence: f64) {
+        sqlx::query(
+            "INSERT OR REPLACE INTO ai_pairs(sha256, media_id, model, matched, confidence, reason, elapsed_ms)
+             VALUES (?, ?, 'test', 1, ?, '', 0)",
+        )
+        .bind(sha)
+        .bind(id)
+        .bind(confidence)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    async fn owners(db: &SqlitePool) -> BTreeMap<String, String> {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT media_id,sub_barcode FROM artwork_confirmations",
+        )
+        .fetch_all(db)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect()
     }
 
     #[tokio::test]
@@ -593,38 +598,8 @@ mod tests {
         media(&db, "first", 1).await;
         let before = downloaded_ids(&db).await.unwrap();
         assert!(ready(&db, &before).await.unwrap());
-        let job = crate::jobs::NewJob {
-            category: crate::jobs::Category::Download,
-            job_type: "telegram.download",
-            label: "test".into(),
-            payload: serde_json::json!({"mediaId":"first"}),
-            partition_key: None,
-            priority: 0,
-            max_attempts: 3,
-            timeout_seconds: 60,
-            idempotency_key: "test".into(),
-        };
-        crate::jobs::store::enqueue(
-            &mut *db.acquire().await.unwrap(),
-            &job,
-            crate::jobs::now_ms(),
-        )
-        .await
-        .unwrap();
-        let called = std::sync::atomic::AtomicUsize::new(0);
-        assert!(!after_scan(&db, &before, async {
-            called.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Ok(())
-        })
-        .await
-        .unwrap());
-        assert_eq!(called.load(std::sync::atomic::Ordering::Relaxed), 0);
-        sqlx::query("UPDATE jobs SET state='completed'")
-            .execute(&db)
-            .await
-            .unwrap();
         media(&db, "late", 2).await;
-        assert!(!ready(&db, &before).await.unwrap());
+        let called = std::sync::atomic::AtomicUsize::new(0);
         assert!(!after_scan(&db, &before, async {
             called.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(())
@@ -642,271 +617,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn barrier_rejects_ocr_and_embedding_errors_instead_of_uploading_partial_results() {
+    async fn only_sure_answers_are_assigned_and_the_users_choices_are_kept() {
         let (_dir, db) = fixture().await;
-        media(&db, "m", 1).await;
-        let before = downloaded_ids(&db).await.unwrap();
-        store::save_media_text(&db, "m", Err("ARTWORK_OCR_FAILED"))
-            .await
-            .unwrap();
-        assert!(ready(&db, &before).await.is_err());
-        store::save_media_text(&db, "m", Ok("")).await.unwrap();
-        store::save_media(&db, "m", Err("ARTWORK_MODEL_FAILED"))
-            .await
-            .unwrap();
-        assert!(ready(&db, &before).await.is_err());
-        let confirmations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artwork_confirmations")
-            .fetch_one(&db)
-            .await
-            .unwrap();
-        assert_eq!(confirmations, 0);
-        store::save_media(&db, "m", Ok(&[vec![1.0, 0.0]]))
-            .await
-            .unwrap();
-        store::replace_orders(
-            &db,
-            &[store::NewOrder {
-                sub_barcode: "A".into(),
-                pw_order_id: Some("A".into()),
-                order_name: None,
-                product_type: None,
-                sku: None,
-                refs: vec![("design", "https://example.com/art.png".into())],
-            }],
-        )
-        .await
-        .unwrap();
-        store::save_ready(&db, "https://example.com/art.png", "sha", &[vec![1.0, 0.0]])
-            .await
-            .unwrap();
-        // Vectors being ready does not imply the artwork's personalized text was read.
-        assert!(ready(&db, &before).await.is_err());
-        store::save_artwork_text(&db, "sha", "").await.unwrap();
-        assert!(ready(&db, &before).await.unwrap());
+        order(&db, &["A", "B"]).await;
+        for (n, id) in ["sure", "doubtful", "tie", "manual", "rejected"]
+            .into_iter()
+            .enumerate()
+        {
+            media(&db, id, n as i64).await;
+        }
+        answer(&db, "A", "sure", 0.92).await;
+        answer(&db, "B", "sure", 0.97).await;
+        answer(&db, "A", "doubtful", 0.6).await;
+        answer(&db, "A", "tie", 0.95).await;
+        answer(&db, "B", "tie", 0.95).await;
+        answer(&db, "B", "manual", 0.99).await;
+        answer(&db, "A", "rejected", 0.95).await;
+        answer(&db, "B", "rejected", 0.99).await;
+        store::confirm(&db, "manual", "A", 1, None).await.unwrap();
+        store::reject(&db, "rejected", "B").await.unwrap();
+        assign(&db).await.unwrap();
+        let owners = owners(&db).await;
+        assert_eq!(owners.len(), 3);
+        assert_eq!(owners["sure"], "B");
+        assert_eq!(owners["manual"], "A");
+        assert_eq!(owners["rejected"], "A");
     }
 
     #[tokio::test]
-    async fn assigns_beyond_the_visible_top_eight_and_preserves_manual_choices_and_rejections() {
+    async fn another_name_on_the_product_is_left_to_the_user() {
         let (_dir, db) = fixture().await;
-        let new_order = |code: &str| store::NewOrder {
-            sub_barcode: code.into(),
-            pw_order_id: Some(code.into()),
-            order_name: None,
-            product_type: None,
-            sku: None,
-            refs: vec![("design", format!("https://example.com/{code}.png"))],
-        };
-        store::replace_orders(&db, &[new_order("A"), new_order("B")])
-            .await
-            .unwrap();
-        for code in ["A", "B"] {
-            store::save_ready(
-                &db,
-                &format!("https://example.com/{code}.png"),
-                code,
-                &[vec![1.0, 0.0]],
-            )
-            .await
-            .unwrap();
+        order(&db, &["A"]).await;
+        let art = "Dan Feist Extra Mile Award 2026 Adam Cogdill";
+        read(&db, "art:A", art).await;
+        for (n, id) in ["right", "wrong", "unread"].into_iter().enumerate() {
+            media(&db, id, n as i64).await;
+            answer(&db, "A", id, 0.99).await;
         }
-        for n in 0..12 {
-            let id = format!("m{n}");
-            media(&db, &id, n).await;
-            for (sha, points) in [("A", 24), ("B", 50)] {
-                sqlx::query("INSERT INTO artwork_pair_scores(artwork_sha,media_id,model_version,matches,inliers,coverage)
-                    VALUES(?1,?2,?3,60,?4,0.5)")
-                    .bind(sha).bind(&id).bind(super::super::local_features::VERSION).bind(points)
-                    .execute(&db).await.unwrap();
-            }
-        }
-        store::confirm(&db, "m0", "A", 1, None).await.unwrap();
-        store::reject(&db, "m1", "B").await.unwrap();
-        assign(&db).await.unwrap();
-        let rows: BTreeMap<String, String> = sqlx::query_as::<_, (String, String)>(
-            "SELECT media_id,sub_barcode FROM artwork_confirmations",
+        read(&db, "media:right", art).await;
+        read(
+            &db,
+            "media:wrong",
+            "Dan Feist Extra Mile Award 2026 Jeff Haidex",
         )
-        .fetch_all(&db)
-        .await
-        .unwrap()
-        .into_iter()
-        .collect();
-        assert_eq!(rows.len(), 6);
-        assert_eq!(rows["m0"], "A");
-        assert_eq!(rows["m1"], "A");
-        assert_eq!(rows["m11"], "B");
-        assert_eq!(rows.values().filter(|v| v.as_str() == "B").count(), 4);
-    }
-    #[tokio::test]
-    async fn every_media_chooses_its_best_order_across_the_complete_queue_and_album() {
-        for reverse in [false, true] {
-            let (_dir, db) = fixture().await;
-            let mut codes = vec!["A", "B"];
-            if reverse {
-                codes.reverse();
-            }
-            let orders: Vec<_> = codes
-                .iter()
-                .map(|code| store::NewOrder {
-                    sub_barcode: (*code).into(),
-                    pw_order_id: Some((*code).into()),
-                    order_name: None,
-                    product_type: None,
-                    sku: None,
-                    refs: vec![("design", format!("https://example.com/{code}.png"))],
-                })
-                .collect();
-            store::replace_orders(&db, &orders).await.unwrap();
-            for code in ["A", "B"] {
-                store::save_ready(
-                    &db,
-                    &format!("https://example.com/{code}.png"),
-                    code,
-                    &[vec![1.0, 0.0]],
-                )
-                .await
-                .unwrap();
-                store::save_artwork_text(&db, code, "MASON").await.unwrap();
-            }
-            for (index, (id, a, b)) in [
-                ("m1", 12, 60),
-                ("m2", 70, 20),
-                ("tie", 40, 40),
-                ("manual", 20, 70),
-                ("rejected", 20, 70),
-                ("unverified", 30, 100),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                media(&db, id, index as i64).await;
-                store::save_media_text(&db, id, Ok("MASON")).await.unwrap();
-                for (sha, points) in [("A", a), ("B", b)] {
-                    let matches = if id == "unverified" && sha == "B" {
-                        400
-                    } else {
-                        100
-                    };
-                    // All intended valid scores must clear the unchanged 35% gate.
-                    let matches = if points < 35 { points + 5 } else { matches };
-                    sqlx::query("INSERT INTO artwork_pair_scores(artwork_sha,media_id,model_version,matches,inliers,coverage) VALUES(?,?,?,?,?,0.5)")
-                        .bind(sha).bind(id).bind(super::super::local_features::VERSION).bind(matches).bind(points).execute(&db).await.unwrap();
-                }
-            }
-            sqlx::query("UPDATE telegram_media SET grouped_id=99")
-                .execute(&db)
-                .await
-                .unwrap();
-            store::confirm(&db, "manual", "A", 1, None).await.unwrap();
-            store::reject(&db, "rejected", "B").await.unwrap();
-            let (albums, _) = crate::albums::list(&db, 10, 0).await.unwrap();
-            let m1 = albums[0].files.iter().find(|f| f.media_id == "m1").unwrap();
-            assert_eq!(m1.suggestions[0].sub_barcode, "B");
-            assert_eq!(m1.suggestions[0].detail_matches, Some(60));
-            assign(&db).await.unwrap();
-            let owners: BTreeMap<String, String> = sqlx::query_as::<_, (String, String)>(
-                "SELECT media_id,sub_barcode FROM artwork_confirmations",
-            )
-            .fetch_all(&db)
-            .await
-            .unwrap()
-            .into_iter()
-            .collect();
-            assert_eq!(owners.len(), 5);
-            assert_eq!(owners["m1"], "B");
-            assert_eq!(owners["m2"], "A");
-            assert_eq!(owners["manual"], "A");
-            assert_eq!(owners["rejected"], "A");
-            assert_eq!(owners["unverified"], "A");
-            assert!(!owners.contains_key("tie"));
-        }
-    }
-    #[tokio::test]
-    async fn capacity_replaces_weaker_automatic_media_and_releases_invalid_ownership() {
-        let (_dir, db) = fixture().await;
-        let orders: Vec<_> = ["A", "A2"]
-            .into_iter()
-            .map(|code| store::NewOrder {
-                sub_barcode: code.into(),
-                pw_order_id: Some("PW".into()),
-                order_name: None,
-                product_type: None,
-                sku: None,
-                refs: vec![("design", format!("https://example.com/{code}.png"))],
-            })
-            .collect();
-        store::replace_orders(&db, &orders).await.unwrap();
-        for code in ["A", "A2"] {
-            store::save_ready(
-                &db,
-                &format!("https://example.com/{code}.png"),
-                code,
-                &[vec![1.0, 0.0]],
-            )
-            .await
-            .unwrap();
-        }
-        for n in 0..8 {
-            let id = format!("m{n}");
-            media(&db, &id, n).await;
-            if n >= 6 {
-                sqlx::query(
-                    "UPDATE telegram_media SET media_type='video',mime_type='video/mp4' WHERE id=?",
-                )
-                .bind(&id)
-                .execute(&db)
-                .await
-                .unwrap();
-            }
-            sqlx::query("INSERT INTO artwork_pair_scores(artwork_sha,media_id,model_version,matches,inliers,coverage) VALUES('A',?,?,?, ?,0.5)")
-                .bind(&id).bind(super::super::local_features::VERSION).bind(40+n).bind(30+n).execute(&db).await.unwrap();
-        }
-        store::confirm(&db, "m0", "A2", 1, None).await.unwrap();
+        .await;
         assign(&db).await.unwrap();
-        let owners = || {
-            sqlx::query_scalar::<_, String>(
-                "SELECT media_id FROM artwork_confirmations ORDER BY media_id",
-            )
-        };
-        assert_eq!(
-            owners().fetch_all(&db).await.unwrap(),
-            ["m0", "m3", "m4", "m5", "m7"]
-        );
-        media(&db, "better", 100).await;
-        sqlx::query("INSERT INTO artwork_pair_scores(artwork_sha,media_id,model_version,matches,inliers,coverage) VALUES('A','better',?,100,90,0.5)")
-            .bind(super::super::local_features::VERSION).execute(&db).await.unwrap();
-        assign(&db).await.unwrap();
-        assert_eq!(
-            owners().fetch_all(&db).await.unwrap(),
-            ["better", "m0", "m4", "m5", "m7"]
-        );
-        // A newly discovered stronger order can reclaim an automatic file; invalidated evidence
-        // releases it instead of leaving the old automatic ownership pinned forever.
-        sqlx::query("DELETE FROM artwork_pair_scores WHERE media_id='better'")
-            .execute(&db)
-            .await
-            .unwrap();
-        assign(&db).await.unwrap();
-        assert!(!owners()
-            .fetch_all(&db)
-            .await
-            .unwrap()
-            .contains(&"better".into()));
-        assert!(owners()
-            .fetch_all(&db)
-            .await
-            .unwrap()
-            .contains(&"m0".into()));
-        // Explicitly confirming an automatic match pins it; it remains after its score disappears.
-        store::confirm(&db, "m5", "A", 1, None).await.unwrap();
-        sqlx::query("DELETE FROM artwork_pair_scores WHERE media_id='m5'")
-            .execute(&db)
-            .await
-            .unwrap();
-        assign(&db).await.unwrap();
-        assert!(owners()
-            .fetch_all(&db)
-            .await
-            .unwrap()
-            .contains(&"m5".into()));
+        let owners = owners(&db).await;
+        assert_eq!(owners.len(), 1);
+        assert_eq!(owners["right"], "A");
     }
 }

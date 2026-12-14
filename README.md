@@ -3,7 +3,7 @@
 Ứng dụng desktop local-first (Tauri 2 + Rust + React) để tự động thu thập ảnh/video Media từ Telegram,
 nhận diện đơn hàng và upload vào hệ thống Industry qua HTTPS.
 
-> **Trạng thái:** đã có Telegram, OCR/XFeat, gán đơn, upload và Pending Approval.
+> **Trạng thái:** đã có Telegram, so ảnh bằng AI (ViLao), gán đơn, upload và Pending Approval.
 > Có chế độ tự động theo đợt: quét toàn bộ xong mới gán và upload; chưa kiểm chứng chế độ này trên server thật.
 > Xem [ROADMAP.md](ROADMAP.md).
 
@@ -34,36 +34,31 @@ Lỗi mạng/tin không còn đọc được không được xem là like; FLOOD
 
 ## So artwork (Phase 13)
 
-1. Model XFeat và LighterGlue được đóng kèm trong app; không cần tải model hoặc cài Python. Video cần FFmpeg (bộ cài Windows đã kèm sẵn; gói `.deb` cho Ubuntu tự cài kèm qua `apt`; macOS và bản Linux khác phải tự cài).
-2. Trang **Cài đặt**: nhập địa chỉ server Industry và đăng nhập.
-3. Trang **So artwork**: bấm *Lấy đơn và so ảnh*. App đọc chữ và trích đặc trưng XFeat trên ảnh,
-   bản tách nền và các frame video. Ảnh gốc luôn được giữ để so; macOS ưu tiên Vision khi tách nền,
-   Windows/Linux dùng cách tách nền portable cho nền tương đối đồng màu.
-4. Kết quả cập nhật mỗi 3 giây trong lúc quét; có thể bấm *Apply* hoặc *Khớp hết* ngay.
-   Ưu tiên ảnh có chữ trùng với artwork; khi không khớp chữ, chỉ đề xuất ảnh có đủ điểm XFeat nhất quán
-   về hình học. Nhãn *Khớp chi tiết* là số điểm bằng chứng, không phải xác suất đúng.
-5. Đơn có ứng viên được đưa lên trước. Có thể lấy một đơn ở trạng thái bất kỳ bằng ô *Lấy một đơn theo mã*.
-   Media tải về sau lượt quét được phân tích ở lượt tiếp theo.
+Việc nhận diện artwork **chỉ do AI (ViLao) làm**; máy này không chạy model so hình nào. Xem
+[ADR 0019](docs/adr/0019-vilao-vision-model.md).
 
-App dùng XFeat + LighterGlue trên CPU, không nạp hoặc chạy DINOv2. LighterGlue chỉ đề xuất điểm; app yêu cầu bộ ghép descriptor độc lập cũng xác nhận, chỉ kiểm tra hình học trên điểm chung và đo độ phủ bằng convex hull ở cả hai ảnh; giới hạn vẫn là 512px/192 điểm. Bộ tách giá treo đối chiếu hình dáng với hai mẫu giá do xưởng cung cấp, hỗ trợ đảo trái/phải, giữ chiều trên–dưới; giá phải nằm phía trên sản phẩm. Mẫu khác cần có cả thanh đứng và tay đỡ ở phía trên; cạnh thẳng riêng lẻ không đủ để loại cả sản phẩm như mẫu mèo kính ghép. Lượt đầu sau cập nhật cần lập cache mới;
-artwork thumbnail và OCR đã có được dùng lại khi có thể. Các lựa chọn xác nhận được giữ.
-Cache cũ không bị xoá. Model Windows và chất lượng trên đơn thật chưa được đo đầy đủ.
-Chi tiết thuật toán/cache: [ADR 0017](docs/adr/0017-conservative-artwork-consensus.md), sửa quyết định [ADR 0016](docs/adr/0016-lighterglue.md).
+1. Trang **Cài đặt**: nhập địa chỉ server Industry và đăng nhập; bật **AI so ảnh (ViLao)** (mục bên dưới). Video cần FFmpeg (bộ cài Windows đã kèm sẵn; gói `.deb` cho Ubuntu tự cài kèm qua `apt`; macOS và bản Linux khác phải tự cài).
+2. Trang **So artwork**: bấm *Lấy đơn và so ảnh*. App tải artwork, thu nhỏ ảnh, chụp 1 khung hình mỗi video rồi hỏi AI.
+3. Đơn có ứng viên được đưa lên trước; có thể bấm *Apply* hoặc *Khớp hết*. Nhãn *Cần kiểm tra chữ* là gợi ý app không đủ chắc để tự upload.
+4. Có thể lấy một đơn ở trạng thái bất kỳ bằng ô *Lấy một đơn theo mã*.
 
 App tự lấy lại đơn chờ Media cùng lúc bắt đầu lượt kiểm tra like Telegram, nghỉ 1 phút giữa các lượt.
 Hai việc chạy song song: Telegram bị FLOOD_WAIT hoặc mất kết nối không chặn việc lấy đơn Industry.
-Cần phiên đăng nhập Industry còn hạn. Việc trích XFeat chạy qua hàng đợi riêng, tối đa một lượt đang chạy
-và một lượt chờ, dùng lại cache hiện có. Đơn đã upload và dọn xong không tự quay lại; nhập mã đơn để mở lại khi cần.
+Cần phiên đăng nhập Industry còn hạn. Đơn đã upload và dọn xong không tự quay lại; nhập mã đơn để mở lại khi cần.
 
 ### Ảnh khớp nhầm
 
 Trong "So artwork", bấm **Cancel** trên một ảnh: ảnh đó không được gợi ý cho đơn đó nữa (cả ở trang Album), còn các đơn khác vẫn được so như cũ. **Hoàn tác** trên thẻ đơn lấy lại mọi ảnh đã báo nhầm của đơn. Nếu sau đó bạn tự gán ảnh cho đơn (ở trang Album), lựa chọn gán được ưu tiên.
 
-### So ảnh bằng AI chạy trên máy (Ollama)
+### So ảnh bằng AI (ViLao)
 
-Mặc định tắt. Cài [Ollama](https://ollama.com) trên cùng máy, tải một model đọc được ảnh, rồi vào **Cài đặt → AI chạy trên máy này**: tải danh sách model, bấm **Thử model** để xem thời gian và chữ đọc được, bật công tắc và lưu.
+Mặc định tắt; tắt thì không có gợi ý nào và không bật được tự động upload. Tạo API key trên [ViLao](https://vilao.ai), thêm vào key một model đọc được ảnh, rồi vào **Cài đặt → AI so ảnh (ViLao)**: lưu API key, tải danh sách model, bấm **Thử model** để xem thời gian và chữ đọc được, bật công tắc và lưu. API key nằm trong kho bảo mật của hệ điều hành, không ghi vào file cấu hình.
 
-Khi bật, AI thay OCR + XFeat ở bước so ảnh/video với artwork (đọc mã trên ảnh đóng gói giữ nguyên). AI chỉ gợi ý: người dùng chọn từng ảnh rồi mới upload, tự động gán và tự động upload ảnh sản phẩm tạm dừng. Tắt đi để trở lại cách cũ. Chỉ chấp nhận địa chỉ `127.0.0.1`/`localhost`, ảnh không rời khỏi máy.
+Ảnh/video được hỏi gộp theo thứ tự gửi (album đi cùng nhau), tối đa 30 ảnh sản phẩm và 16 artwork một lần gọi (đọc chữ cũng gộp tới 30 ảnh), chạy tối đa 3 lần gọi cùng lúc, AI trả lời riêng cho từng file. Mỗi file chỉ lấy 6 artwork có chữ hoặc chủ đề gần nhất; artwork nằm ngoài nhóm đó có thể không được xét. Để đỡ tốn lượt gọi, AI chỉ được hỏi khi đủ 30 ảnh/video đang chờ, hoặc đã chờ 10 phút, hoặc khi bấm **Hỏi AI ngay**; artwork mới cũng chưa được đọc trong lúc chờ. Mã đơn trên ảnh đóng gói chỉ do AI đọc (30 ảnh một lần gọi; ảnh không có câu trả lời được hỏi lại riêng; nhãn có thể có tên/địa chỉ khách). Chưa bật AI thì ảnh chờ quét, vẫn gõ mã tay được.
+
+**Lưu ý:** ảnh sản phẩm và artwork, gồm cả tên khách in trên đó, được gửi ra ngoài qua ViLao, và mỗi lần gọi model đều tính tiền (kể cả nút Thử model).
+
+Trang **Thử so ảnh AI** cho tải vài artwork và ảnh/video sản phẩm từ máy để thử model mà không cần đơn thật; video được cắt khung miễn phí, các file được gộp tối đa 30 ảnh một lần gọi.
 
 ## Ảnh & video
 
@@ -112,19 +107,19 @@ Upload media trực tiếp từ từng đơn hoặc album.
 ### Tự động quét hết rồi upload
 
 Bật công tắc **Tự động quét hết rồi upload** tại trang **Media** (bật cũng tắt dry-run). App chạy trong Rust,
-không phụ thuộc trang đang mở. Mỗi vòng tự lấy đơn, đợi các job tải hiện tại hoàn tất, đọc chữ và trích XFeat,
-đối chiếu geometry toàn bộ ứng viên (kể cả OCR, không giới hạn top 8/shortlist), rồi mới gán và chốt danh sách upload.
+không phụ thuộc trang đang mở. Mỗi vòng tự lấy đơn, đợi các job tải hiện tại hoàn tất, hỏi AI,
+chờ AI trả lời hết rồi mới gán và chốt danh sách upload.
 Nếu có media tải xong trong lúc quét, phải quét bù trước khi upload. Media đến sau khi chốt danh sách để vòng sau.
 
-Mỗi file chưa gán được xét trên toàn bộ các đơn trong hàng chờ: ưu tiên số điểm khớp hình học đã xác minh cao nhất. Chỉ khi không có điểm hình học mới dùng lượng chữ trùng; chữ không phá hòa giữa hai đơn có cùng điểm hình học.
-Bằng chứng cao nhất ngang nhau giữa các đơn, không khớp, hoặc file đã báo nhầm thì không tự chọn đơn đó.
-Xác nhận có sẵn được giữ. Không lan gán sang cả album; đơn lấy thủ công ngoài danh sách chờ không được tự upload.
-Chưa có hiệu chỉnh điểm thành xác suất đúng, cũng chưa có ngưỡng tự động riêng được đo trên dữ liệu thật.
+Mỗi file chưa gán được xét trên toàn bộ các đơn trong hàng chờ, lấy đơn AI tin chắc nhất. File chỉ được tự gán khi AI trả lời khớp với độ tin **từ 90%** và, nếu artwork có tên/chữ riêng, chữ AI đọc trên sản phẩm phải đúng đủ chữ đó.
+Hai đơn ngang nhau, không khớp, chưa đủ chắc, hoặc file đã báo nhầm thì không tự chọn; file vẫn là gợi ý để bạn bấm tay.
+Xác nhận có sẵn được giữ, nhưng đơn có file (kể cả bạn tự gán) không qua được điều kiện trên thì không tự upload, hãy upload tay. Không lan gán sang cả album; đơn lấy thủ công ngoài danh sách chờ không được tự upload.
+**Rủi ro:** AI đoán sai hoặc đọc nhầm tên thành tên của đơn khác thì file bị gửi nhầm đơn; artwork không có chữ, có mẫu gần giống nhau thì chỉ dựa vào độ tin của AI. Ngưỡng 90% chưa được đo trên dữ liệu thật.
 
 Sau khi quét xong hết, app upload từng đơn, kiểm tra lại media trùng/quyền/trạng thái, gửi Pending Approval,
 like và dọn local qua cùng luồng upload tay. Đơn QC Lỗi cũng dùng luồng thay media cũ đã mô tả bên dưới.
 File trùng chỉ theo dung lượng hoặc bị chặn giữ nguyên để xem lại. Lỗi một đơn được ghi lại, tiếp tục đơn kế tiếp.
-Nếu quét thiếu/lỗi artwork, OCR, XFeat hoặc geometry, chưa upload cả đợt; sửa lỗi/xóa file lỗi rồi chạy lại.
+Nếu quét thiếu/lỗi artwork hoặc AI trả lời lỗi, chưa upload cả đợt; sửa lỗi/xóa file lỗi rồi chạy lại.
 Tắt tự động dừng trước đơn kế tiếp, để đơn đang gửi hoàn tất. Upload tay chạy song song với tự động (hai bên lần lượt từng đơn). Bấm **Hủy** trong hàng đợi upload (hoặc **Hủy upload**) để dừng một đơn: file đang gửi dở vẫn gửi xong, các file sau không gửi, và tự động không gửi lại đơn đó cho đến khi upload tay lại hoặc mở lại app. Nếu app gán sai đơn, gỡ gán file tại Album.
 
 Trạng thái và số đơn/file hiện ngay trên trang Media. Nhật ký giữ quyết định gán và kết quả từng đợt.
@@ -147,7 +142,7 @@ Danh sách so ảnh lấy cả đơn *Hoàn Thiện* lẫn đơn ở tab **QC L�
 
 | Công cụ | Phiên bản đã dùng | Ghi chú |
 |---|---|---|
-| Rust | stable ≥ 1.94 (RTen yêu cầu; máy dev 1.100.1) | `rustup`, có `clippy`, `rustfmt` |
+| Rust | stable ≥ 1.94 (máy dev 1.100.1) | `rustup`, có `clippy`, `rustfmt` |
 | Node.js | 24.x | chỉ cần khi dev/build, **không** cần khi chạy bản đóng gói |
 | pnpm | 11.x | |
 | macOS | Xcode Command Line Tools | |
@@ -213,24 +208,18 @@ Chưa kiểm chứng trên máy Ubuntu thật.
 
 ## Bản cài Windows
 
-GitHub Actions (`.github/workflows/windows.yml`) build file cài NSIS khi push lên `main` (trừ khi chỉ đổi tài liệu), hoặc bấm *Run workflow*. Tải file `.exe` ở [Releases](https://github.com/hptprobook/industry-media/releases/latest) (không cần đăng nhập), hoặc ở trang lần chạy, mục *Artifacts* → `industry-media-windows`. File chưa ký số. Cả macOS, Windows và Linux đọc chữ bằng PP-OCRv6 medium (PaddleOCR) đóng gói sẵn trong app, không cần Python hoặc tải model lần đầu. Apple Vision trên Mac chỉ còn dùng để tách nền sản phẩm. Model nặng 139 MB và không nằm trong git: trước khi chạy `cargo test` (mọi hệ điều hành) hoặc build trên mọi hệ điều hành, chạy `node scripts/fetch-ocr-models.mjs`. Chưa kiểm chứng OCR trên máy Windows thật; bộ cài kèm sẵn FFmpeg bản LGPL (`ffmpeg/NOTICE.md` trong thư mục cài), không cần cài thêm hay chỉnh `PATH`.
+GitHub Actions (`.github/workflows/windows.yml`) build file cài NSIS khi push lên `main` (trừ khi chỉ đổi tài liệu), hoặc bấm *Run workflow*. Tải file `.exe` ở [Releases](https://github.com/hptprobook/industry-media/releases/latest) (không cần đăng nhập), hoặc ở trang lần chạy, mục *Artifacts* → `industry-media-windows`. File chưa ký số. Trên Windows, bộ cài kèm sẵn FFmpeg bản LGPL (`ffmpeg/NOTICE.md` trong thư mục cài), không cần cài thêm hay chỉnh `PATH`.
 
 ## Nhận diện ảnh đóng gói
 
 1. Tại **Telegram**, bật theo dõi group và chọn **Xử lý ảnh → Ảnh đóng gói**.
 2. Đăng nhập Industry, mở **Ảnh đóng gói**. Ba bước **Tải ảnh Telegram**, **Quét mã**, **Upload** có nút Bắt đầu/Dừng riêng, kèm **Chạy tất cả** và **Dừng tất cả**. Trạng thái dừng được giữ sau khi mở lại app. Dừng không cắt ngang ảnh đang tải/quét/gửi dở; upload thủ công không bị ảnh hưởng.
-3. App quét lần lượt từng album đã tải; album nào quét xong thì upload ngay trong lúc quét album tiếp theo. Trang hiển thị tiến độ quét và upload. Chỉ nhận mã ở dòng OrderID: 10 chữ số, hoặc 2–6 chữ cái kèm 6–16 chữ số; hậu tố sau dấu gạch (vd `-SKU`) không được đọc, cần nhập tay nếu muốn giữ. Không thấy nhãn OrderID, không đọc được mã hoặc có nhiều mã thì giữ lại kiểm tra thủ công. App tìm đúng mã đơn thuộc Đóng gói/Vận chuyển. Chỉ cần ảnh; không yêu cầu video, không gọi Pending Approval và giữ nguyên trạng thái đơn. Sau khi Industry nhận ảnh, app đồng bộ ảnh sang CRM; CRM chưa nhận thì ảnh được giữ lại, upload lại sẽ chỉ đồng bộ chứ không gửi trùng. Khi mọi ảnh trong album đã upload (hoặc đã bị xoá trong app), app thả 👍 vào album trên Telegram.
+3. App quét lần lượt từng album đã tải; album nào quét xong thì upload ngay trong lúc quét album tiếp theo. Trang hiển thị tiến độ quét và upload. AI đọc giá trị ở dòng OrderID (dòng đầu dưới GENERAL INFORMATION) và giữ nguyên như in, kể cả hậu tố (vd `-2`). Không thấy nhãn, không đọc được mã hoặc có nhiều mã thì giữ lại kiểm tra thủ công. App tìm đúng mã đơn thuộc Đóng gói/Vận chuyển. Chỉ cần ảnh; không yêu cầu video, không gọi Pending Approval và giữ nguyên trạng thái đơn. Sau khi Industry nhận ảnh, app đồng bộ ảnh sang CRM; CRM chưa nhận thì ảnh được giữ lại, upload lại sẽ chỉ đồng bộ chứ không gửi trùng. Khi mọi ảnh trong album đã upload (hoặc đã bị xoá trong app), app thả 👍 vào album trên Telegram.
 4. Ảnh thiếu mã, mã mơ hồ, không tìm thấy đơn, sai trạng thái hoặc upload lỗi được giữ tại **Cần xử lý**. Mỗi ảnh là một đơn: nhập mã đơn ngay dưới ảnh rồi bấm **Upload**. Nếu app không đọc được mã, bấm nút khoanh cạnh ô mã, kéo khung quanh mã trên ảnh, chỉnh các góc nếu ảnh chụp lệch rồi nhấn **Enter**; chữ trong khung được điền vào ô để bạn kiểm tra trước khi upload; upload thủ công vẫn kiểm tra trạng thái đơn. **Quét lại** đọc lại các ảnh chưa upload. Trong khung khoanh mã còn có nút **Quét & Upload** để đọc mã và upload ngay. Muốn xử lý nhiều ảnh, bấm **Quét & upload liên tục**: mỗi lần hiện một ảnh, khoanh mã rồi nhấn **Enter** là đọc và upload luôn (không dừng để kiểm tra mã), thành công thì tự chuyển sang ảnh kế; lỗi thì giữ lại ảnh để sửa mã, hoặc bấm **Sau** để bỏ qua tạm.
 
 Công tắc độc lập với tự động Media/artwork. Bật công tắc đồng thời tắt chế độ chỉ kiểm tra (dry run); cần URL và phiên đăng nhập Industry hợp lệ. Worker kiểm tra khoảng mỗi 30 giây khi app đang mở. Tắt công tắc dừng trước ảnh kế tiếp; request đã gửi có thể hoàn tất. App đối chiếu tên file theo SHA-256 để tránh gửi trùng khi thử lại. Ngay khi Industry xác nhận đã nhận, app xoá ảnh khỏi máy và khỏi danh sách (tin nhắn Telegram giữ nguyên, không tải lại); xoá lỗi thì tự thử lại. Ảnh chưa upload được giữ và không bị dọn theo reaction 👍 của luồng Media.
 
-Khi chữ nhỏ bị bỏ sót, app phóng dải quanh dòng mã để đọc lại và vẫn từ chối mã mơ hồ. Phiên bản nhận diện mới tự quét lại các ảnh chưa upload; có thể bấm **Quét lại** để yêu cầu ngay. Chưa kiểm chứng upload lên server thật hoặc chạy chức năng này trên máy Windows thật.
-
-## Artwork có nhiều mẫu trên một tấm
-
-App giữ ảnh gốc và bản tách nền, đồng thời tách tối đa bốn vùng thiết kế khi nhận diện được nền phẳng và khoảng trống rõ giữa các mẫu. Mỗi vùng giữ nền gốc để so với thành phẩm. Các vùng mới vẫn phải qua kiểm tra điểm khớp hình học như trước.
-
-Phiên bản cache XFeat mới sẽ tính lại artwork/media từ dữ liệu đang có khi đồng bộ/quét ở bản app mới. Bản artwork đầy đủ trong cache được ưu tiên hơn thumbnail. Sheet không có khoảng trống đủ rõ vẫn được so bằng ảnh gốc; không đảm bảo mọi bố cục đều tách được.
+Bấm **Quét lại** để AI đọc lại các ảnh chưa upload (tốn thêm lượt gọi). Chưa kiểm chứng upload lên server thật hoặc chạy chức năng này trên máy Windows thật.
 
 ## Bổ sung ảnh/video còn sót sau Media / QC Pass
 
@@ -244,31 +233,13 @@ Khi nhiều media cùng khớp nhiều đơn, từng media được chọn đíc
 
 ### Giới hạn bộ media artwork
 
-Mỗi mã đơn (gộp các sub-barcode) được ghép tối đa **4 ảnh và 1 video**; chỉ auto-upload cần ít nhất 1 ảnh + 1 video để upload/Pending Approval. Không áp dụng quota này cho luồng Đóng gói hoặc Upload bổ sung.
+Mỗi mã đơn (gộp các sub-barcode) được ghép tối đa **5 ảnh và 2 video**; chỉ auto-upload cần ít nhất 1 ảnh + 1 video để upload/Pending Approval. Không áp dụng quota này cho luồng Đóng gói hoặc Upload bổ sung.
 
-Sau khi quét toàn bộ, app chấm lại các gán tự động chưa upload, ưu tiên nội dung chữ đã xác minh đầy đủ, sau đó đến số điểm hình học hợp lệ. Mỗi file chọn đơn có điểm cao nhất, điểm bằng nhau giữa các đơn được giữ lại để kiểm tra. Trong cùng đơn chọn tối đa 4 ảnh/1 video có điểm cao nhất; media tự gán yếu/sai có thể bị thay, nhưng file gốc vẫn ở album. Không đẩy file dư sang đơn có điểm thấp hơn chỉ để lấp chỗ. Đây là mức trần: không ghép media không đủ bằng chứng để lấy đủ 4 ảnh.
+Sau khi quét toàn bộ, app xét lại các gán tự động chưa upload. Trong cùng đơn chọn tối đa 5 ảnh/2 video AI tin chắc nhất; file gốc dư vẫn ở album, không đẩy sang đơn khác chỉ để lấp chỗ.
 
 Lựa chọn thủ công và file đã upload/duyệt được giữ. Khi bạn chọn thủ công, app có thể nhường chỗ từ file tự gán chưa upload; nếu bộ thủ công đã đủ, cần bỏ gán file sai trước. Dữ liệu cũ vượt giới hạn không được tự upload nguyên bộ: bỏ chọn file dư.
 
-Artwork có chữ cá nhân hóa phải khớp đủ nội dung chữ đã đọc của một mẫu; điểm hình học không được bù cho tên sai. Các mẫu trên sheet nhiều thiết kế được OCR riêng. Không dùng khoảng cách sửa1–2ký tự của tên làm bằng chứng xác nhận; nội dung thiếu/khác/đọc chưa rõ được giữ lại để kiểm tra. Không lấy đủ4ảnh bằng cách thêm media chưa đủ bằng chứng. Một lựa chọn thủ công vẫn giữ gán, nhưng tự upload cả bộ sẽ đợi xác minh chữ đầy đủ.
-
-Với cụm giá treo gắn tường nhận diện được, app tách mặt biển và loại giá treo khỏi đặc trưng của artwork, ảnh và frame video; ảnh gốc vẫn dùng để xem. Không giữ một view giá treo làm bằng chứng dự phòng. Nhận ra giá nhưng chưa tách được mặt biển thì che riêng giá và giữ các phần sản phẩm khác, kể cả chi tiết nhỏ; không dùng lại ảnh nguyên có giá làm dự phòng. Cache đặc trưng mới sẽ được tính lại khi quét.
-
-Ảnh chụp chung nhiều mẫu hợp lệ trong cùng artwork cũng được chấp nhận khi đọc được các nội dung hoàn chỉnh, tách biệt. Không xem khác tên giữa các mẫu đã có trong artwork là sai. Nội dung bị tráo tên hoặc trộn giữa các mẫu vẫn không được xác minh.
-
-Ưu tiên chữ chỉ áp dụng cho nội dung phân biệt được sản phẩm. Các từ chung như family/home/welcome hoặc khẩu hiệu chung không tự xác nhận ảnh; cần thêm bằng chứng hình học. Tên xếp dọc đọc thành P–H–A–M được ghép lại trước khi đối chiếu; chữ đơn đọc được cũng không bị bỏ mất. Tên đọc chưa đủ thì giữ kiểm tra thủ công.
-
-
-Khi hình học mạnh (ít nhất 40 inlier, tỷ lệ đồng thuận 65%, phủ 15%) nhưng OCR loại cặp, app đọc lại sát từng dòng chữ ở tối đa 5 view. Với sheet một thiết kế, OCR gốc của artwork phải được một lần đọc mới xác nhận; ảnh thành phẩm cần ít nhất hai lần đọc trùng đủ chữ, video cần đa số frame (tối thiểu hai frame) xác nhận. Không dùng edit-distance để tự sửa tên. Kết quả chỉ áp dụng cho đúng cặp artwork/media, được cache và mất hiệu lực khi OCR hoặc phiên bản model/reader đổi; không sửa OCR gốc hay tự lấy media cùng album. Sheet nhiều mẫu giữ luồng xác minh từng mẫu hiện có.
-
-
-Khi chuyển từ Apple Vision sang PaddleOCR trên Mac, app bỏ cache chữ cũ và kết quả đọc lại chữ theo cặp đúng một lần. Model XFeat/điểm hình học, media đã chọn thủ công, xác nhận upload và dữ liệu album được giữ. Quét lại để đọc chữ bằng engine mới; đổi engine không tự bảo đảm mọi mẫu miss sẽ ghép được.
-
-
-Video lấy hai frame ở25% và75% thời lượng, dùng chung cho OCR và so hình. Không tự lấy thêm frame. Khi đọc lại chữ theo frame, cả hai frame phải xác nhận đầy đủ chữ; chỉ giải mã được một frame thì bước đọc lại này chưa đủ để xác nhận. Bản cập nhật làm mới riêng cache video một lần, không xóa lựa chọn hay media đã upload.
-
-
-Media cũng hiển thị các file đã khớp hình nhưng chưa xác minh chữ, với nhãn **Hình khớp, cần kiểm tra chữ**. Có thể chọn từng file hoặc bấm **Khớp hết** (gồm cả nhóm này); app không tự gán và không tự upload nhóm này khi bạn chưa chọn. Những file đã xác minh vẫn giữ luồng hiện có.
+Artwork có tên/chữ riêng phải khớp đủ chữ của một mẫu mới được tự upload; không sửa lỗi 1–2 ký tự của tên, các từ chung như family/home/welcome không tự xác nhận. Ảnh chụp chung nhiều mẫu hợp lệ của cùng artwork được chấp nhận khi đọc đủ từng nội dung.
 
 Đơn còn media đã gán được ưu tiên ở đầu trang Media, kể cả khi không còn trong bản danh sách hàng chờ vừa đồng bộ. Đơn giữ lại theo lựa chọn được coi là ngoài hàng chờ tự động; app không tự suy ra trạng thái hiện tại của đơn.
 

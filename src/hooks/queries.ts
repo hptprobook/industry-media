@@ -280,6 +280,17 @@ export function useArtworkSync() {
   });
 }
 
+export function useArtworkAskAiNow() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => backend.artworkAskAiNow(),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ["artwork", "overview"] });
+      void qc.invalidateQueries({ queryKey: ["jobs"] });
+    },
+  });
+}
+
 export function useArtworkAddOrder() {
   const qc = useQueryClient();
   return useMutation({

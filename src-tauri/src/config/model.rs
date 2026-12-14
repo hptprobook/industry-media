@@ -20,13 +20,10 @@ pub struct AppConfig {
     pub disk_quota_mb: u64,
     pub retention_days: u32,
     pub log_level: LogLevel,
-    /// Match media with a vision model in Ollama instead of OCR/XFeat.
+    /// Match media with a vision model bought through ViLao. Off means no matching at all.
     pub ai_enabled: bool,
-    pub ai_url: String,
     pub ai_model: Option<String>,
 }
-
-pub const DEFAULT_AI_URL: &str = "http://127.0.0.1:11434";
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -41,7 +38,6 @@ impl Default for AppConfig {
             retention_days: 30,
             log_level: LogLevel::Info,
             ai_enabled: false,
-            ai_url: DEFAULT_AI_URL.into(),
             ai_model: None,
         }
     }
@@ -83,7 +79,6 @@ pub struct ConfigUpdate {
     pub retention_days: Option<u32>,
     pub log_level: Option<LogLevel>,
     pub ai_enabled: Option<bool>,
-    pub ai_url: Option<String>,
     /// `""` clears the model.
     pub ai_model: Option<String>,
 }
@@ -123,9 +118,6 @@ impl AppConfig {
         if let Some(v) = update.ai_enabled {
             next.ai_enabled = v;
         }
-        if let Some(v) = update.ai_url {
-            next.ai_url = crate::artwork::ai::normalize_url(&v)?;
-        }
         if let Some(v) = update.ai_model {
             let model = v.trim();
             next.ai_model = (!model.is_empty()).then(|| model.to_string());
@@ -148,7 +140,6 @@ impl AppConfig {
     }
 
     pub fn validate(&self) -> AppResult<()> {
-        crate::artwork::ai::normalize_url(&self.ai_url)?;
         if self.ai_enabled && self.ai_model.is_none() {
             return Err(AppError::Validation("Chọn model trước khi bật AI".into()));
         }

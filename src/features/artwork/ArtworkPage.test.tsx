@@ -49,13 +49,13 @@ const photo = (mediaId: string, rank: number, confirmed: boolean) => ({
 
 describe("ArtworkPage", () => {
   beforeEach(() => {
-    mocks.getConfig.mockResolvedValue({ autoUploadEnabled: false, dryRun: true });
+    mocks.getConfig.mockResolvedValue({ autoUploadEnabled: false, dryRun: true, aiEnabled: true });
     mocks.updateConfig.mockResolvedValue({ autoUploadEnabled: true, dryRun: false });
     mocks.jobsOverview.mockResolvedValue([]);
     mocks.orderMedia.mockResolvedValue({ assigned: [], siblings: [] });
     mocks.libraryThumbnail.mockResolvedValue(null);
     mocks.artworkOverview.mockResolvedValue({
-      modelInstalled: true,
+      aiWaiting: null,
       ffmpegFound: true,
       syncing: false,
       syncError: "INDUSTRY_NOT_LOGGED_IN",
@@ -73,8 +73,6 @@ describe("ArtworkPage", () => {
         confirmedTop5: 1,
         mediaTotal: 2,
         mediaReady: 2,
-        mediaFailed: 0,
-        mediaRead: 2,
       },
     });
     mocks.artworkOrders.mockResolvedValue({
@@ -141,7 +139,7 @@ describe("ArtworkPage", () => {
     );
   });
 
-  it("shows text, photo and video matches together and lets the user confirm a geometry match", async () => {
+  it("shows text, photo and video matches together and lets the user confirm a match without words", async () => {
     const list = await mocks.artworkOrders();
     mocks.artworkOrders.mockResolvedValue({
       ...list,
@@ -150,8 +148,8 @@ describe("ArtworkPage", () => {
         words: ["MASON"],
         photos: [
           { ...photo("text", 1, false), words: ["MASON"], similarity: null },
-          { ...photo("detail", 2, false), detailMatches: 18, similarity: null },
-          { ...photo("video", 3, false), detailMatches: 15, similarity: null,
+          { ...photo("detail", 2, false), similarity: null },
+          { ...photo("video", 3, false), similarity: null,
             mediaType: "video", mimeType: "video/mp4" },
         ],
       }],
@@ -164,8 +162,6 @@ describe("ArtworkPage", () => {
     expect(await screen.findByText("Ảnh/video gợi ý")).toBeTruthy();
     const choices = screen.getAllByRole("button", { name: "Apply" });
     expect(choices).toHaveLength(3);
-    expect(screen.getByText("18 điểm khớp")).toBeTruthy();
-    expect(screen.getByText("15 điểm khớp")).toBeTruthy();
     await userEvent.click(choices[1] as HTMLElement);
     await waitFor(() => expect(mocks.artworkConfirm).toHaveBeenCalledWith({
       mediaId: "detail", subBarcode: "SB-1", rank: 2,
@@ -269,7 +265,7 @@ describe("ArtworkPage", () => {
     mocks.artworkOverview.mockResolvedValue({
       ...overview,
       syncing: true,
-      counts: { ...overview.counts, mediaReady: 1, mediaRead: 1 },
+      counts: { ...overview.counts, mediaReady: 1 },
     });
     render(
       <AppProviders
@@ -280,7 +276,7 @@ describe("ArtworkPage", () => {
         <ArtworkPage />
       </AppProviders>,
     );
-    const reading = await screen.findByRole("region", { name: "Đọc chữ" });
+    const reading = await screen.findByRole("region", { name: "AI so ảnh" });
     expect(within(reading).getByText("1 / 2")).toBeTruthy();
     await screen.findByText("4250432992");
     expect(within(reading).getByText("50%")).toBeTruthy();
@@ -545,7 +541,7 @@ describe("ArtworkPage", () => {
     mocks.artworkOverview.mockResolvedValue({
       ...data,
       syncing: true,
-      counts: { ...data.counts, mediaReady: 1, mediaRead: 1 },
+      counts: { ...data.counts, mediaReady: 1 },
     });
     mocks.jobsOverview.mockResolvedValue([
       { category: "artwork_index", paused: true, running: 1 },
@@ -560,7 +556,7 @@ describe("ArtworkPage", () => {
       </AppProviders>,
     );
     expect(await screen.findByText("Dừng sau lượt này")).toBeTruthy();
-    const progress = screen.getByRole("region", { name: "Phân tích XFeat" });
+    const progress = screen.getByRole("region", { name: "AI so ảnh" });
     expect(within(progress).getByText("Đang chạy")).toBeTruthy();
     expect(within(progress).queryByText("Tạm dừng")).toBeNull();
   });
@@ -568,10 +564,10 @@ describe("ArtworkPage", () => {
     const list=await mocks.artworkOrders();
     mocks.artworkOrders.mockResolvedValue({...list,items:[{...list.items[0],words:["NIGHTOWL"],photos:[
       {...photo("safe",1,false),words:["NIGHTOWL"]},
-      {...photo("review",2,false),needsReview:true,detailMatches:32},
+      {...photo("review",2,false),needsReview:true},
     ]}]});
     render(<AppProviders client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><ArtworkPage /></AppProviders>);
-    expect(await screen.findByText("Hình khớp, cần kiểm tra chữ")).toBeTruthy();
+    expect(await screen.findByText("Cần kiểm tra chữ")).toBeTruthy();
     expect(screen.getAllByRole("button",{name:"Apply"})).toHaveLength(2);
     await userEvent.click(screen.getByRole("button",{name:"Khớp hết (2)"}));
     await waitFor(()=>expect(mocks.artworkConfirmAll).toHaveBeenCalledWith({subBarcode:"SB-1",picks:[{mediaId:"safe",rank:1,similarity:0.84},{mediaId:"review",rank:2,similarity:0.84}]}));
@@ -579,9 +575,9 @@ describe("ArtworkPage", () => {
 
   it("confirms nothing by itself when every file needs review", async () => {
     const list=await mocks.artworkOrders();
-    mocks.artworkOrders.mockResolvedValue({...list,items:[{...list.items[0],words:["NIGHTOWL"],photos:[1,2,3].map((rank)=>({...photo(`review-${rank}`,rank,false),needsReview:true,detailMatches:30}))}]});
+    mocks.artworkOrders.mockResolvedValue({...list,items:[{...list.items[0],words:["NIGHTOWL"],photos:[1,2,3].map((rank)=>({...photo(`review-${rank}`,rank,false),needsReview:true}))}]});
     render(<AppProviders client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><ArtworkPage /></AppProviders>);
-    expect(await screen.findAllByText("Hình khớp, cần kiểm tra chữ")).toHaveLength(3);
+    expect(await screen.findAllByText("Cần kiểm tra chữ")).toHaveLength(3);
     expect(screen.getByRole("button",{name:"Khớp hết (3)"})).toHaveProperty("disabled",false);
     expect(mocks.artworkConfirmAll).not.toHaveBeenCalled();
     expect(mocks.artworkConfirm).not.toHaveBeenCalled();

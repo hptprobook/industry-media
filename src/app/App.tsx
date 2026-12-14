@@ -4,6 +4,7 @@ import {
   AppstoreOutlined,
   InboxOutlined,
   DashboardOutlined,
+  ExperimentOutlined,
   FileSearchOutlined,
   FolderOpenOutlined,
   MenuFoldOutlined,
@@ -19,6 +20,11 @@ import { WorkPanel } from "../features/jobs/WorkPanel";
 import { NavigationContext, PAGE_LABELS, type PageKey } from "./navigation";
 
 const PAGES = {
+  aiTrial: lazy(() =>
+    import("../features/aiTrial/AiTrialPage").then((m) => ({
+      default: m.AiTrialPage,
+    })),
+  ),
   packaging: lazy(() => import("../features/packaging/PackagingPage").then((m) => ({ default: m.PackagingPage }))),
   dashboard: lazy(() =>
     import("../features/dashboard/DashboardPage").then((m) => ({
@@ -124,6 +130,7 @@ export function App() {
                 type: "group",
                 label: collapsed ? "" : "HỆ THỐNG",
                 children: [
+                  item("aiTrial", <ExperimentOutlined />),
                   item("settings", <SettingOutlined />),
                   item("logs", <FileSearchOutlined />),
                 ],

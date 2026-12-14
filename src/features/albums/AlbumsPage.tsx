@@ -147,7 +147,7 @@ function AlbumCard({
     : uploadCode && queue.active(uploadCode) ? "Đơn đang trong hàng đợi upload"
     : hasSupplement ? "File bổ sung dùng mục Bổ sung ảnh/video"
     : !sameOrder || !uploadCode ? "Chọn một đơn hoặc chọn file đã gán cùng đơn"
-    : photos > 4 || videos > 1 ? "Tối đa 4 ảnh và 1 video mỗi lần upload"
+    : photos > 5 || videos > 2 ? "Tối đa 5 ảnh và 2 video mỗi lần upload"
     : photos + videos !== picked.length ? "Chỉ upload ảnh và video"
     : undefined;
   const send = async () => {
@@ -341,12 +341,8 @@ function FileTile({
 }) {
   const picture = useLibraryThumbnail(file.mediaId).data ?? null;
   const video = file.mimeType.startsWith("video/");
-  const evidence = ({ words, detailMatches }: AlbumSuggestion) =>
-    words.length > 0
-      ? `“${words.join(" ")}”`
-      : detailMatches
-        ? `${detailMatches} điểm khớp`
-        : undefined;
+  const evidence = ({ words }: AlbumSuggestion) =>
+    words.length > 0 ? `“${words.join(" ")}”` : undefined;
   return (
     <Flex vertical gap={8} style={{ width: SIZE + 16, padding: 8, borderRadius: 10,
       border: `1px solid ${checked ? "#0f766e" : "#e9edf1"}`, background: checked ? "#f0f8f6" : "#fff" }}>
@@ -371,7 +367,7 @@ function FileTile({
           type={s.needsReview ? "warning" : "secondary"}
           title={evidence(s) ?? ""}
         >
-          {!s.needsReview ? "Gợi ý" : s.detailMatches ? "Hình khớp, cần kiểm tra chữ" : "AI gợi ý, cần kiểm tra"} {codeOf(s.subBarcode)} · {evidence(s)}
+          {!s.needsReview ? "Gợi ý" : "AI gợi ý, cần kiểm tra"} {codeOf(s.subBarcode)}{evidence(s) && ` · ${evidence(s)}`}
         </Typography.Text>
       ))}
     </Flex>

@@ -4,6 +4,7 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 
+use crate::artwork::ai::{self, AiError, Vilao};
 use crate::core::{AppError, AppResult, AppState};
 use crate::industry::token::AccessToken;
 use crate::industry::{session, HttpIndustryClient};
@@ -11,6 +12,7 @@ use crate::jobs::{self, Category, Job, JobHandler, NewJob, Outcome, Progress};
 use crate::telegram::library::{self, Deleted, Dirs};
 use async_trait::async_trait;
 use serde::Serialize;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::Manager;
@@ -203,25 +205,99 @@ pub struct Handler {
     pub db: sqlx::SqlitePool,
 }
 
-async fn scan_one(
-    state: &AppState,
-    photo: &store::Photo,
-) -> AppResult<Result<String, &'static str>> {
+/// The AI that reads the codes, or why photos have to wait instead of being marked as read.
+async fn reader(state: &AppState) -> Result<Vilao, String> {
+    let config = state.config.read().await;
+    let model = config
+        .active_ai_model()
+        .ok_or("Bật AI trong Cài đặt để đọc mã đơn")?;
+    Vilao::from_store(state.secrets.as_ref(), model).map_err(|error| error.to_string())
+}
+
+/// Photos sent to the AI in one question.
+const AI_BATCH: usize = 30;
+
+/// A code, or why this photo is held for review.
+type Reading = Result<String, String>;
+
+/// What one request read; `broken` is set when nothing more can be read for now.
+#[derive(Default)]
+struct Batch {
+    read: Vec<(String, Reading)>,
+    broken: Option<String>,
+}
+
+async fn load(state: &AppState, photo: &store::Photo) -> AppResult<image::DynamicImage> {
     let relative = photo
         .local_file_path
         .as_deref()
         .ok_or_else(|| AppError::Validation("Không còn ảnh trên máy".into()))?;
     let path = crate::storage::safe_join(&state.paths.media_original_dir, relative)?;
     let bytes = tokio::fs::read(path).await?;
-    let image = tokio::task::spawn_blocking(move || crate::artwork::frames::decode(&bytes))
+    tokio::task::spawn_blocking(move || crate::artwork::frames::decode(&bytes))
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?
-        .ok_or_else(|| AppError::Validation("Không đọc được file ảnh".into()))?;
-    order_id::read_with(image, crate::artwork::ocr::read_blocks)
-        .await
-        .map_err(|_| {
-            AppError::Validation("OCR không đọc được ảnh; giữ lại để xử lý thủ công".into())
-        })
+        .ok_or_else(|| AppError::Validation("Không đọc được file ảnh".into()))
+}
+
+fn label_reading(read: &ai::LabelRead) -> Reading {
+    order_id::from_ai(read.label_found, &read.codes).map_err(str::to_string)
+}
+
+/// Asks about all photos at once; the ones left without an answer or code are then asked alone.
+async fn read_ai(state: &AppState, ai: &Vilao, photos: &[store::Photo]) -> Batch {
+    let mut batch = Batch::default();
+    let mut ids = Vec::new();
+    let mut pictures = Vec::new();
+    for photo in photos {
+        let picture = load(state, photo)
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|image| ai::encode_within(&image, ai::LABEL_SIDE).map_err(|e| e.to_string()));
+        match picture {
+            Ok(picture) => {
+                ids.push(photo.media_id.clone());
+                pictures.push(picture);
+            }
+            Err(reason) => batch.read.push((photo.media_id.clone(), Err(reason))),
+        }
+    }
+    if pictures.is_empty() {
+        return batch;
+    }
+    let answers = match ai.order_codes(&pictures).await {
+        Ok(answers) => answers,
+        Err(error) if error.of_this_picture() => Vec::new(),
+        Err(error) => {
+            batch.broken = Some(error.to_string());
+            return batch;
+        }
+    };
+    let mut answers = answers.into_iter();
+    let grouped = pictures.len() > 1;
+    for (id, picture) in ids.into_iter().zip(pictures) {
+        if let Some(read) = answers.next().flatten() {
+            let reading = label_reading(&read);
+            // Small label text is often lost in a group: a label seen but not read is asked alone.
+            if !(grouped && read.label_found && reading.is_err()) {
+                batch.read.push((id, reading));
+                continue;
+            }
+        }
+        let reading = match ai.order_codes(std::slice::from_ref(&picture)).await {
+            Ok(alone) => alone
+                .first()
+                .and_then(Option::as_ref)
+                .map_or_else(|| Err(AiError::BadAnswer.to_string()), label_reading),
+            Err(error) if error.of_this_picture() => Err(error.to_string()),
+            Err(error) => {
+                batch.broken = Some(error.to_string());
+                break;
+            }
+        };
+        batch.read.push((id, reading));
+    }
+    batch
 }
 
 /// Photos of one Telegram album together, albums in the order their first photo appears.
@@ -261,20 +337,45 @@ async fn scan_albums(
     albums: Vec<Vec<store::Photo>>,
     uploads: tokio::sync::mpsc::UnboundedSender<Vec<store::Photo>>,
 ) -> AppResult<()> {
+    let reader = reader(state).await;
+    // Unread photos in reading order, taken a request at a time across albums.
+    let mut unread: VecDeque<store::Photo> = albums
+        .iter()
+        .flatten()
+        .filter(|p| !order_id::is_read(p.scan_version.as_deref()))
+        .cloned()
+        .collect();
+    let mut read: HashMap<String, Reading> = HashMap::new();
+    // Set once the AI cannot be used; photos read earlier are still uploaded.
+    let mut broken = None;
     for album in albums {
         let mut ready = Vec::new();
         for photo in album {
-            if photo.scan_version.as_deref() != Some(order_id::VERSION) {
-                if store::stopped(&state.db, store::Step::Scan).await? {
-                    continue;
-                }
-                match scan_one(state, &photo).await {
-                    Ok(result) => store::scan_result(&state.db, &photo.media_id, result).await?,
-                    Err(error) => {
-                        store::scan_result(&state.db, &photo.media_id, Err(&error.to_string()))
-                            .await?
+            if !order_id::is_read(photo.scan_version.as_deref()) {
+                if !read.contains_key(&photo.media_id) {
+                    if broken.is_some() || store::stopped(&state.db, store::Step::Scan).await? {
+                        continue;
                     }
+                    while unread.front().is_some_and(|p| p.media_id != photo.media_id) {
+                        unread.pop_front();
+                    }
+                    let next: Vec<_> = unread.drain(..AI_BATCH.min(unread.len())).collect();
+                    let batch = match &reader {
+                        Ok(ai) => read_ai(state, ai, &next).await,
+                        Err(reason) => Batch {
+                            broken: Some(reason.clone()),
+                            ..Batch::default()
+                        },
+                    };
+                    broken = batch.broken;
+                    read.extend(batch.read);
                 }
+                // Readings already paid for are saved even when scanning was stopped meanwhile.
+                let Some(reading) = read.remove(&photo.media_id) else {
+                    continue;
+                };
+                let result = reading.as_ref().map(String::clone).map_err(String::as_str);
+                store::scan_result(&state.db, &photo.media_id, result).await?;
             }
             if store::code_to_send(&state.db, &photo.media_id)
                 .await?
@@ -298,7 +399,10 @@ async fn scan_albums(
             s.phase = "uploading".into();
         }
     });
-    Ok(())
+    match broken {
+        Some(reason) => Err(AppError::Validation(reason)),
+        None => Ok(()),
+    }
 }
 
 async fn upload_albums(
@@ -387,6 +491,7 @@ async fn pass(state: &AppState, progress: &Progress) -> AppResult<Outcome> {
         .await
         .map(|(id, _)| id)
         .ok_or_else(|| AppError::Validation("Chưa đăng nhập Telegram".into()))?;
+    store::reread_without_code(&state.db).await?;
     let photos = store::pending(&state.db, account).await?;
     let snapshot: std::collections::BTreeSet<_> =
         photos.iter().map(|p| p.media_id.clone()).collect();
@@ -427,7 +532,9 @@ impl Handler {
         let Some((account, _)) = state.telegram.active().await else {
             return false;
         };
-        matches!(store::stopped(&self.db, store::Step::Scan).await, Ok(false))
+        // Without the AI nothing can be read, so no pass is queued by itself.
+        state.config.read().await.active_ai_model().is_some()
+            && matches!(store::stopped(&self.db, store::Step::Scan).await, Ok(false))
             && store::counts(&self.db, account)
                 .await
                 .is_ok_and(|c| c.to_scan > 0)

@@ -1,3 +1,4 @@
+use crate::artwork::ai;
 use crate::core::{AppError, AppResult, AppState};
 use crate::jobs::Category;
 use crate::packaging::{self, store};
@@ -310,10 +311,18 @@ pub async fn packaging_read_region(
     .ok_or_else(|| {
         AppError::Validation("Khung quá nhỏ, bị bắt chéo hoặc không đọc được ảnh".into())
     })?;
-    let blocks = crate::artwork::ocr::read_blocks(part)
+    let model = state
+        .config
+        .read()
         .await
-        .map_err(|_| AppError::Validation("OCR không đọc được ảnh".into()))?;
-    let text = packaging::order_id::all_text(blocks);
+        .active_ai_model()
+        .map(str::to_owned)
+        .ok_or_else(|| AppError::Validation("Bật AI trong Cài đặt để đọc vùng đã khoanh".into()))?;
+    let failed = |e: &dyn std::fmt::Display| AppError::Validation(e.to_string());
+    let ai = ai::Vilao::from_store(state.secrets.as_ref(), &model).map_err(|e| failed(&e))?;
+    let picture = ai::encode_within(&part, ai::LABEL_SIDE).map_err(|e| failed(&e))?;
+    let read = ai.transcribe(&picture).await.map_err(|e| failed(&e))?;
+    let text = packaging::order_id::all_text(&read);
     if text.is_empty() {
         return Err(AppError::Validation(
             "Không thấy chữ trong vùng đã khoanh; thử khoanh rộng hơn".into(),

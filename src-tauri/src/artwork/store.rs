@@ -3,8 +3,10 @@ use std::collections::HashMap;
 use serde::Serialize;
 use sqlx::SqlitePool;
 
-use super::local_features::VERSION as MODEL_VERSION;
 use crate::core::AppResult;
+
+/// Written on every confirmation, to tell which way of recognising offered it.
+pub const MODEL_VERSION: &str = "ai";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewOrder {
@@ -17,7 +19,7 @@ pub struct NewOrder {
     pub refs: Vec<(&'static str, String)>,
 }
 
-/// Replaces the queue snapshot in one transaction. Downloaded files, vectors and the orders
+/// Replaces the queue snapshot in one transaction. Downloaded files and the orders
 /// fetched by code are kept.
 pub async fn replace_orders(db: &SqlitePool, orders: &[NewOrder]) -> AppResult<()> {
     let mut tx = db.begin().await?;
@@ -130,71 +132,30 @@ async fn insert(
 #[derive(Debug, sqlx::FromRow)]
 pub struct Wanted {
     pub url: String,
-    /// Set when the file was embedded already with the current model.
-    pub embedded_sha: Option<String>,
     pub cached_sha: Option<String>,
-    pub text_read: bool,
 }
 
 /// Every referenced URL, most urgent order first. `unsupported` files are not retried.
 pub async fn wanted(db: &SqlitePool) -> AppResult<Vec<Wanted>> {
     Ok(sqlx::query_as(
-        "SELECT r.url, e.sha256 AS embedded_sha, f.sha256 AS cached_sha,
-                EXISTS (SELECT 1 FROM artwork_texts t WHERE t.sha256 = f.sha256) AS text_read
+        "SELECT r.url, f.sha256 AS cached_sha
          FROM artwork_refs r
          JOIN artwork_orders o ON o.sub_barcode = r.sub_barcode
          LEFT JOIN artwork_files f ON f.url = r.url
-         LEFT JOIN artwork_embeddings e ON e.sha256 = f.sha256 AND e.model_version = ?
          WHERE COALESCE(f.state, '') <> 'unsupported'
          GROUP BY r.url ORDER BY MIN(o.position)",
     )
-    .bind(MODEL_VERSION)
     .fetch_all(db)
     .await?)
 }
 
-fn blob<'a>(values: impl Iterator<Item = &'a f32>) -> Vec<u8> {
-    values.flat_map(|v| v.to_le_bytes()).collect()
-}
-
-fn floats(bytes: &[u8]) -> Vec<f32> {
-    bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|b| f32::from_le_bytes(*b))
-        .collect()
-}
-
-fn split(all: &[f32], count: i64) -> Vec<Vec<f32>> {
-    let size = (all.len() / (count as usize).max(1)).max(1);
-    all.chunks(size).map(<[f32]>::to_vec).collect()
-}
-
-pub async fn save_ready(
-    db: &SqlitePool,
-    url: &str,
-    sha: &str,
-    views: &[Vec<f32>],
-) -> AppResult<()> {
-    let bytes = blob(views.iter().flatten());
-    let mut tx = db.begin().await?;
-    sqlx::query(
-        "INSERT OR REPLACE INTO artwork_embeddings (sha256, model_version, vector, view_count)
-         VALUES (?, ?, ?, ?)",
-    )
-    .bind(sha)
-    .bind(MODEL_VERSION)
-    .bind(bytes)
-    .bind(i64::try_from(views.len()).unwrap_or(1))
-    .execute(&mut *tx)
-    .await?;
+/// A downloaded artwork picture.
+pub async fn save_cached(db: &SqlitePool, url: &str, sha: &str) -> AppResult<()> {
     sqlx::query("INSERT OR REPLACE INTO artwork_files (url, state, sha256) VALUES (?, 'ready', ?)")
         .bind(url)
         .bind(sha)
-        .execute(&mut *tx)
+        .execute(db)
         .await?;
-    tx.commit().await?;
     Ok(())
 }
 
@@ -224,10 +185,6 @@ pub struct OrderRef {
 /// One distinct picture and every waiting order that uses it.
 pub struct Reference {
     pub sha256: String,
-    /// The picture itself and, when it could be made, the design without its background.
-    pub vectors: Vec<Vec<f32>>,
-    /// Text read in the picture; empty when none or not read yet.
-    pub text: String,
     pub orders: Vec<OrderRef>,
 }
 
@@ -235,23 +192,17 @@ pub async fn references(db: &SqlitePool) -> AppResult<Vec<Reference>> {
     #[derive(sqlx::FromRow)]
     struct Row {
         sha256: String,
-        vector: Vec<u8>,
-        view_count: i64,
-        text: String,
         #[sqlx(flatten)]
         order: OrderRef,
     }
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT f.sha256, e.vector, e.view_count, COALESCE(t.text, '') AS text, o.sub_barcode, o.pw_order_id,
+        "SELECT f.sha256, o.sub_barcode, o.pw_order_id,
                 o.order_name, o.product_type, o.sku, o.pinned
          FROM artwork_refs r
          JOIN artwork_orders o ON o.sub_barcode = r.sub_barcode
          JOIN artwork_files f ON f.url = r.url AND f.state = 'ready'
-         JOIN artwork_embeddings e ON e.sha256 = f.sha256 AND e.model_version = ?
-         LEFT JOIN artwork_texts t ON t.sha256 = f.sha256
          ORDER BY o.position",
     )
-    .bind(MODEL_VERSION)
     .fetch_all(db)
     .await?;
     let mut index: HashMap<String, usize> = HashMap::new();
@@ -260,8 +211,6 @@ pub async fn references(db: &SqlitePool) -> AppResult<Vec<Reference>> {
         let at = *index.entry(row.sha256.clone()).or_insert_with(|| {
             out.push(Reference {
                 sha256: row.sha256.clone(),
-                vectors: split(&floats(&row.vector), row.view_count),
-                text: row.text.clone(),
                 orders: Vec::new(),
             });
             out.len() - 1
@@ -291,49 +240,44 @@ pub struct Counts {
     pub confirmed_top1: i64,
     pub confirmed_top5: i64,
     pub media_total: i64,
+    /// Media the active AI model was asked about.
     pub media_ready: i64,
-    pub media_failed: i64,
-    /// Media whose text was read, or could not be.
-    pub media_read: i64,
 }
 
 pub async fn counts(db: &SqlitePool) -> AppResult<Counts> {
-    Ok(sqlx::query_as(
+    let counts: Counts = sqlx::query_as(
         "WITH urls AS (
-           SELECT DISTINCT r.url, f.state, e.sha256 AS embedded
+           SELECT DISTINCT r.url, f.state
            FROM artwork_refs r
            LEFT JOIN artwork_files f ON f.url = r.url
-           LEFT JOIN artwork_embeddings e ON e.sha256 = f.sha256 AND e.model_version = ?1
          )
          SELECT
            (SELECT COUNT(*) FROM artwork_orders WHERE pinned = 0) AS orders,
            (SELECT COUNT(*) FROM artwork_orders o WHERE o.pinned = 0 AND NOT EXISTS
               (SELECT 1 FROM artwork_refs r WHERE r.sub_barcode = o.sub_barcode))
               AS orders_without_artwork,
-           (SELECT COUNT(*) FROM urls WHERE embedded IS NOT NULL) AS pictures_ready,
+           (SELECT COUNT(*) FROM urls WHERE state = 'ready') AS pictures_ready,
            (SELECT COUNT(*) FROM urls WHERE state = 'failed') AS pictures_failed,
            (SELECT COUNT(*) FROM urls WHERE state = 'unsupported') AS pictures_unsupported,
-           (SELECT COUNT(*) FROM urls WHERE state IS NULL OR (state = 'ready' AND embedded IS NULL))
-              AS pictures_waiting,
+           (SELECT COUNT(*) FROM urls WHERE state IS NULL) AS pictures_waiting,
            (SELECT MAX(synced_at) FROM artwork_orders WHERE pinned = 0) AS last_synced_at,
-           (SELECT COUNT(*) FROM artwork_confirmations WHERE model_version = ?1) AS confirmed,
-           (SELECT COUNT(*) FROM artwork_confirmations WHERE model_version = ?1 AND rank = 1)
-              AS confirmed_top1,
-           (SELECT COUNT(*) FROM artwork_confirmations WHERE model_version = ?1 AND rank <= 5)
-              AS confirmed_top5,
+           (SELECT COUNT(*) FROM artwork_confirmations) AS confirmed,
+           (SELECT COUNT(*) FROM artwork_confirmations WHERE rank = 1) AS confirmed_top1,
+           (SELECT COUNT(*) FROM artwork_confirmations WHERE rank <= 5) AS confirmed_top5,
            (SELECT COUNT(*) FROM telegram_media m WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id)
               AND m.local_file_path IS NOT NULL
               AND (m.mime_type LIKE 'image/%' OR m.mime_type LIKE 'video/%')) AS media_total,
-           (SELECT COUNT(*) FROM media_embeddings x JOIN telegram_media m ON m.id = x.media_id
-              WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id) AND x.model_version = ?1 AND x.vectors IS NOT NULL) AS media_ready,
-           (SELECT COUNT(*) FROM media_embeddings x JOIN telegram_media m ON m.id = x.media_id
-              WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id) AND x.model_version = ?1 AND x.vectors IS NULL) AS media_failed,
-           (SELECT COUNT(*) FROM media_texts x JOIN telegram_media m ON m.id = x.media_id
-              WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id)) AS media_read",
+           (SELECT COUNT(DISTINCT p.media_id) FROM ai_pairs p
+              JOIN ai_state s ON s.model = p.model
+              JOIN telegram_media m ON m.id = p.media_id
+              WHERE m.download_status = 'completed') AS media_ready",
     )
-    .bind(MODEL_VERSION)
     .fetch_one(db)
-    .await?)
+    .await?;
+    Ok(Counts {
+        media_ready: counts.media_ready.min(counts.media_total),
+        ..counts
+    })
 }
 
 /// Failure codes of the pictures that could not be used, most common first.
@@ -348,101 +292,28 @@ pub async fn error_codes(db: &SqlitePool) -> AppResult<Vec<(String, i64)>> {
 }
 
 #[derive(Debug, sqlx::FromRow)]
-pub struct UnindexedMedia {
+pub struct DownloadedFile {
     pub id: String,
     pub local_file_path: String,
     pub mime_type: String,
 }
 
-/// Downloaded photos and videos without vectors of the current model, newest first.
-pub async fn unindexed_media(db: &SqlitePool) -> AppResult<Vec<UnindexedMedia>> {
+/// Downloaded photos and videos of the Media chats, newest first.
+pub async fn downloaded_files(db: &SqlitePool) -> AppResult<Vec<DownloadedFile>> {
     Ok(sqlx::query_as(
         "SELECT m.id, m.local_file_path, m.mime_type
          FROM telegram_media m
-         LEFT JOIN media_embeddings e ON e.media_id = m.id AND e.model_version = ?
-              AND e.vectors IS NOT NULL
          WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id) AND m.local_file_path IS NOT NULL
-           AND (m.mime_type LIKE 'image/%' OR m.mime_type LIKE 'video/%') AND e.media_id IS NULL
-         ORDER BY m.message_date DESC, m.message_id DESC",
-    )
-    .bind(MODEL_VERSION)
-    .fetch_all(db)
-    .await?)
-}
-
-/// Downloaded photos and videos whose text is not read, newest first.
-pub async fn unread_media(db: &SqlitePool) -> AppResult<Vec<UnindexedMedia>> {
-    Ok(sqlx::query_as(
-        "SELECT m.id, m.local_file_path, m.mime_type
-         FROM telegram_media m
-         LEFT JOIN media_texts t ON t.media_id = m.id AND t.text IS NOT NULL
-         WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id) AND m.local_file_path IS NOT NULL
-           AND (m.mime_type LIKE 'image/%' OR m.mime_type LIKE 'video/%') AND t.media_id IS NULL
+           AND (m.mime_type LIKE 'image/%' OR m.mime_type LIKE 'video/%')
          ORDER BY m.message_date DESC, m.message_id DESC",
     )
     .fetch_all(db)
     .await?)
 }
 
-/// `Err` keeps the code; the media is tried again by the next sync.
-pub async fn save_media_text(
-    db: &SqlitePool,
-    media_id: &str,
-    result: Result<&str, &str>,
-) -> AppResult<()> {
-    sqlx::query(
-        "INSERT OR REPLACE INTO media_texts (media_id, text, error_code)
-         SELECT id, ?2, ?3 FROM telegram_media WHERE id = ?1 AND download_status = 'completed' AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=telegram_media.id)",
-    )
-    .bind(media_id)
-    .bind(result.ok())
-    .bind(result.err())
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
-pub async fn save_artwork_text(db: &SqlitePool, sha: &str, text: &str) -> AppResult<()> {
-    sqlx::query("INSERT OR REPLACE INTO artwork_texts (sha256, text) VALUES (?, ?)")
-        .bind(sha)
-        .bind(text)
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
-/// `Err` keeps the code; the media is tried again by the next sync.
-pub async fn save_media(
-    db: &SqlitePool,
-    media_id: &str,
-    result: Result<&[Vec<f32>], &str>,
-) -> AppResult<()> {
-    let (vectors, frames, error) = match result {
-        Ok(frames) => (Some(blob(frames.iter().flatten())), frames.len(), None),
-        Err(code) => (None, 0, Some(code)),
-    };
-    sqlx::query(
-        "INSERT OR REPLACE INTO media_embeddings
-           (media_id, model_version, vectors, frame_count, error_code)
-         SELECT id, ?2, ?3, ?4, ?5 FROM telegram_media
-         WHERE id = ?1 AND download_status = 'completed' AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=telegram_media.id)",
-    )
-    .bind(media_id)
-    .bind(MODEL_VERSION)
-    .bind(vectors)
-    .bind(i64::try_from(frames).unwrap_or(0))
-    .bind(error)
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
-/// One downloaded media with what is known of it: image vectors, text, or both.
-pub struct MediaVectors {
+/// One downloaded media and what the user said about it.
+pub struct MediaItem {
     pub info: MediaInfo,
-    /// Empty until the media is embedded.
-    pub frames: Vec<Vec<f32>>,
-    pub text: String,
     /// Orders the user said this media does not belong to.
     pub rejected: Vec<String>,
 }
@@ -459,28 +330,16 @@ pub struct MediaInfo {
     pub confirmed_sub_barcode: Option<String>,
 }
 
-pub async fn media_vectors(db: &SqlitePool) -> AppResult<Vec<MediaVectors>> {
-    #[derive(sqlx::FromRow)]
-    struct Row {
-        #[sqlx(flatten)]
-        info: MediaInfo,
-        vectors: Option<Vec<u8>>,
-        frame_count: i64,
-        text: String,
-    }
-    let rows: Vec<Row> = sqlx::query_as(
+pub async fn media_items(db: &SqlitePool) -> AppResult<Vec<MediaItem>> {
+    let rows: Vec<MediaInfo> = sqlx::query_as(
         "SELECT m.id, c.title AS chat_title, m.message_date, m.media_type, m.mime_type, m.caption,
-                a.sub_barcode AS confirmed_sub_barcode, e.vectors,
-                COALESCE(e.frame_count, 0) AS frame_count, COALESCE(t.text, '') AS text
+                a.sub_barcode AS confirmed_sub_barcode
          FROM telegram_media m
-         LEFT JOIN media_embeddings e ON e.media_id = m.id AND e.model_version = ?
-         LEFT JOIN media_texts t ON t.media_id = m.id
          JOIN telegram_chats c ON c.account_id = m.account_id AND c.chat_id = m.chat_id
          LEFT JOIN artwork_confirmations a ON a.media_id = m.id
-         WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id) AND (e.vectors IS NOT NULL OR t.text IS NOT NULL OR a.media_id IS NOT NULL)
+         WHERE m.download_status = 'completed' AND EXISTS (SELECT 1 FROM telegram_chats routing WHERE routing.account_id=m.account_id AND routing.chat_id=m.chat_id AND routing.workflow='media') AND NOT EXISTS(SELECT 1 FROM packaging_results pack WHERE pack.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM supplement_media extra WHERE extra.media_id=m.id)
          ORDER BY m.message_date DESC, m.message_id DESC",
     )
-    .bind(MODEL_VERSION)
     .fetch_all(db)
     .await?;
     let mut rejected: std::collections::HashMap<String, Vec<String>> = Default::default();
@@ -493,14 +352,9 @@ pub async fn media_vectors(db: &SqlitePool) -> AppResult<Vec<MediaVectors>> {
     }
     Ok(rows
         .into_iter()
-        .map(|row| {
-            let all = floats(row.vectors.as_deref().unwrap_or_default());
-            MediaVectors {
-                rejected: rejected.remove(&row.info.id).unwrap_or_default(),
-                info: row.info,
-                frames: split(&all, row.frame_count),
-                text: row.text,
-            }
+        .map(|info| MediaItem {
+            rejected: rejected.remove(&info.id).unwrap_or_default(),
+            info,
         })
         .collect())
 }

@@ -221,7 +221,7 @@ async fn albums_are_real_telegram_groups_and_a_detected_code_is_not_inherited() 
         .code()
         .is_none());
     assert_eq!(store::pending(&db, 2).await.unwrap().len(), 0);
-    assert!(crate::artwork::store::unindexed_media(&db)
+    assert!(crate::artwork::store::downloaded_files(&db)
         .await
         .unwrap()
         .is_empty());
@@ -246,7 +246,7 @@ async fn request_is_idempotent_and_review_survives_group_rerouting() {
     let page = store::albums(&db, 1, "review", 10, 0).await.unwrap();
     assert_eq!(page.total, 1);
     assert!(!page.items[0].monitored);
-    assert!(crate::artwork::store::unindexed_media(&db)
+    assert!(crate::artwork::store::downloaded_files(&db)
         .await
         .unwrap()
         .is_empty());

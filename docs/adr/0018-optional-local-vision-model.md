@@ -1,6 +1,6 @@
 # 0018 — Optional local vision model (Ollama) for artwork matching
 
-Status: accepted, 2026-12-14. Not yet measured on the target machine.
+Status: superseded by [0019](0019-vilao-vision-model.md) on 2026-12-14.
 
 The user runs Ollama on the desktop computer and wants it to judge photos instead of the
 current OCR and feature matching.

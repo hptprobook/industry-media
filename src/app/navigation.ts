@@ -8,6 +8,7 @@ export type PageKey =
   | "packaging"
   | "artwork"
   | "jobs"
+  | "aiTrial"
   | "settings"
   | "logs";
 export const PAGE_LABELS: Record<PageKey, string> = {
@@ -18,6 +19,7 @@ export const PAGE_LABELS: Record<PageKey, string> = {
   albums: "Album",
   telegram: "Telegram",
   jobs: "Hàng đợi",
+  aiTrial: "Thử so ảnh AI",
   settings: "Cài đặt",
   logs: "Nhật ký",
 };

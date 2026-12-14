@@ -1,5 +1,4 @@
-//! Phase 13 commands: sync, fetch one order by code, list the orders with the photos that carry the words of their artwork
-//! (or resemble it when it has none), record the user's answer.
+//! Phase 13 commands: sync, fetch one order by code, list the orders with the photos the AI matched to them, record the user's answer.
 //! Pictures go to the webview as data URLs. Nothing here writes to Industry.
 
 use std::path::PathBuf;
@@ -13,19 +12,21 @@ use crate::artwork::matching::Matching;
 use crate::artwork::service;
 use crate::artwork::store::{self, Counts, OrderRef};
 use crate::artwork::sync;
+use crate::artwork::waiting;
 use crate::core::{AppError, AppResult, AppState};
 use crate::industry::IndustryClient;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtworkOverview {
-    pub model_installed: bool,
     pub ffmpeg_found: bool,
     pub syncing: bool,
     pub sync_error: Option<String>,
     pub counts: Counts,
     pub errors: Vec<(String, i64)>,
     pub automation: crate::artwork::automation::BatchStatus,
+    /// Media held back until there is enough to ask the AI about.
+    pub ai_waiting: Option<waiting::Waiting>,
 }
 
 #[tauri::command]
@@ -40,7 +41,6 @@ pub async fn artwork_overview(state: State<'_, AppState>) -> AppResult<ArtworkOv
         .as_ref()
         .is_some_and(|(s, _)| s == "pending" || s == "running");
     Ok(ArtworkOverview {
-        model_installed: true, // XFeat is bundled in the application binary.
         ffmpeg_found: frames::find_tool("ffmpeg").is_some()
             && frames::find_tool("ffprobe").is_some(),
         syncing,
@@ -48,7 +48,17 @@ pub async fn artwork_overview(state: State<'_, AppState>) -> AppResult<ArtworkOv
         counts: store::counts(&state.db).await?,
         errors: store::error_codes(&state.db).await?,
         automation: crate::artwork::automation::status(),
+        ai_waiting: waiting::current(&state.db).await?,
     })
+}
+
+/// Asks the AI about the waiting media without waiting for more.
+#[tauri::command]
+pub async fn artwork_ask_ai_now(state: State<'_, AppState>) -> AppResult<()> {
+    waiting::ask_now(&state.db).await?;
+    sync::request_follow_up_sync(&state.db).await?;
+    state.jobs.wake();
+    Ok(())
 }
 
 #[tauri::command]
@@ -90,10 +100,9 @@ const MAX_PICKS: usize = 100;
 #[serde(rename_all = "camelCase")]
 pub struct Photo {
     pub needs_review: bool,
-    pub detail_matches: Option<usize>,
     pub media_id: String,
     pub rank: u32,
-    /// Reserved for compatibility; XFeat matches report geometric inlier counts instead.
+    /// Confidence the AI reported, 0 to 1.
     pub similarity: Option<f32>,
     /// Words of the artwork read in this media.
     pub words: Vec<String>,
@@ -104,7 +113,7 @@ pub struct Photo {
     pub mime_type: String,
     pub caption: String,
     pub confirmed: bool,
-    /// The local AI's reason, when it suggested this photo.
+    /// The AI's reason, when it suggested this photo.
     pub ai_note: Option<String>,
 }
 
@@ -113,7 +122,7 @@ pub struct Photo {
 pub struct ArtworkOrderMatch {
     pub order: OrderRef,
     pub artwork: Vec<String>,
-    /// Words read in the artwork. Not empty: photos are matched by text only.
+    /// Words the AI read in the artwork.
     pub words: Vec<String>,
     pub photos: Vec<Photo>,
     /// Media the user marked as wrong for this order.
@@ -143,7 +152,7 @@ pub async fn artwork_orders(
     offset: u32,
 ) -> AppResult<ArtworkOrderPage> {
     let cache = &state.paths.artwork_cache_dir;
-    let matching = Matching::load_with_details(&state.db, cache).await?;
+    let matching = Matching::load(&state.db).await?;
     let total = i64::try_from(matching.orders.len()).unwrap_or(i64::MAX);
     // Choosing a media must not move its order, so choices play no part in the sorting.
     let matches: Vec<_> = matching
@@ -164,7 +173,6 @@ pub async fn artwork_orders(
             let info = &found.media.info;
             photos.push(Photo {
                 needs_review,
-                detail_matches: found.detail_matches,
                 media_id: info.id.clone(),
                 rank: found.rank,
                 similarity: found.similarity,

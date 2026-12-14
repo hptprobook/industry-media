@@ -99,10 +99,15 @@ pub fn run() {
             commands::jobs_retry,
             commands::jobs_retry_failed,
             commands::jobs_set_paused,
+            commands::ai_pick_design,
+            commands::ai_has_key,
             commands::ai_list_models,
+            commands::ai_video_frames,
+            commands::ai_set_key,
             commands::ai_test,
             commands::artwork_overview,
             commands::artwork_sync,
+            commands::artwork_ask_ai_now,
             commands::artwork_add_order,
             commands::artwork_remove_order,
             commands::artwork_orders,
@@ -184,16 +189,6 @@ fn setup(app: &mut tauri::App) -> AppResult<()> {
     );
 
     let db = tauri::async_runtime::block_on(database::open(&paths.database_file))?;
-    match resolver.resource_dir() {
-        Ok(dir) => artwork::ocr::set_model_dir(&dir),
-        Err(error) => tracing::warn!(%error, "cannot locate the installed resources"),
-    }
-    if let Err(error) = tauri::async_runtime::block_on(artwork::ocr::forget_text_of_older_engine(
-        &db,
-        &paths.data_dir,
-    )) {
-        tracing::warn!(%error, "cannot forget text read by an older OCR engine");
-    }
     tauri::async_runtime::block_on(artwork::ai::set_active(&db, config.active_ai_model()))?;
     tauri::async_runtime::block_on(audit::record(
         &db,
@@ -242,7 +237,6 @@ fn setup(app: &mut tauri::App) -> AppResult<()> {
         1,
     );
     let http = Arc::new(industry::HttpTransport::new()?);
-    let embedding = Arc::new(artwork::service::LocalFeatures::new());
     let fetcher = artwork::fetch::HttpFetcher::new()
         .map_err(|e| AppError::Internal(format!("cannot create HTTP client: {e}")))?;
     jobs.register(
@@ -254,8 +248,6 @@ fn setup(app: &mut tauri::App) -> AppResult<()> {
             secrets: secrets.clone(),
             http: http.clone(),
             fetcher: Arc::new(fetcher),
-            embedding: embedding.clone(),
-            reader: Arc::new(artwork::ocr::SystemTextReader),
             app: app.handle().clone(),
         }),
         1,
@@ -271,6 +263,7 @@ fn setup(app: &mut tauri::App) -> AppResult<()> {
     let jobs = Arc::new(jobs);
     let (m, j) = (monitor.clone(), jobs.clone());
     let cleanup_cache = paths.artwork_cache_dir.clone();
+    let waiting_db = db.clone();
     let queue_refresh = artwork::refresh::QueueRefresh {
         db: db.clone(),
         config_file: paths.config_file.clone(),
@@ -293,7 +286,8 @@ fn setup(app: &mut tauri::App) -> AppResult<()> {
     tauri::async_runtime::spawn(async move {
         let started = async {
             m.prepare().await?;
-            j.start().await?;
+            j.clone().start().await?;
+            tauri::async_runtime::spawn(artwork::waiting::watch(waiting_db, j));
             m.clone().start();
             telegram::liked_cleanup::start(m, cleanup_cache, queue_refresh);
             AppResult::Ok(())

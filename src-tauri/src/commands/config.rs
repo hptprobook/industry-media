@@ -115,9 +115,6 @@ fn changed_fields(a: &AppConfig, b: &AppConfig) -> Vec<&'static str> {
     if a.ai_enabled != b.ai_enabled {
         out.push("aiEnabled");
     }
-    if a.ai_url != b.ai_url {
-        out.push("aiUrl");
-    }
     if a.ai_model != b.ai_model {
         out.push("aiModel");
     }

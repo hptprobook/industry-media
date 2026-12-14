@@ -3,8 +3,6 @@ dist/
 *.tsbuildinfo
 src-tauri/target/
 src-tauri/ffmpeg-dist/
-src-tauri/resources/ppocr/*.onnx
-src-tauri/resources/ppocr/*.part
 src-tauri/gen/schemas/
 .DS_Store
 *.log

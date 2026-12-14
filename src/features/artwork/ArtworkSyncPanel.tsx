@@ -13,6 +13,7 @@ import { ProgressPanel } from "../../components/ProgressPanel";
 import { QueryError } from "../../components/QueryError";
 import {
   useArtworkAddOrder,
+  useArtworkAskAiNow,
   useArtworkOverview,
   useArtworkSync,
   useConfig,
@@ -38,6 +39,8 @@ export function ArtworkSyncPanel() {
     if (phase === "uploading" || phase === "done") void refreshAfterUpload(client);
   }, [client, phase, finished]);
   const add = useArtworkAddOrder();
+  const askNow = useArtworkAskAiNow();
+  const waiting = config.data?.aiEnabled ? data?.aiWaiting : null;
   const pause = useSetQueuePaused();
   const queue = useJobsOverview().data?.find(
     (q) => q.category === "artwork_index",
@@ -58,16 +61,17 @@ export function ArtworkSyncPanel() {
           </Button>
           <div className={`artwork-auto-toggle${automatic ? " is-enabled" : ""}`}>
             <label htmlFor="media-auto-upload">
-              Tự động upload{config.data?.aiEnabled && " (tạm dừng khi dùng AI)"}
+              Tự động upload{config.data && !config.data.aiEnabled && " (cần bật AI)"}
             </label>
             <Switch
               id="media-auto-upload"
               aria-label="Tự động quét và upload theo đợt"
               checkedChildren="Bật"
               unCheckedChildren="Tắt"
-              checked={automatic && !config.data?.aiEnabled}
+              checked={automatic}
               loading={updateConfig.isPending}
-              disabled={!config.data || config.data.aiEnabled}
+              // Turning it off stays possible without AI.
+              disabled={!config.data || (!config.data.aiEnabled && !automatic)}
               onChange={(checked) => updateConfig.mutate({
                 autoUploadEnabled: checked,
                 ...(checked && { dryRun: false }),
@@ -140,6 +144,17 @@ export function ArtworkSyncPanel() {
       )}
       {config.error && <QueryError error={config.error} title="Không đọc được cấu hình tự động" />}
       {updateConfig.error && <QueryError error={updateConfig.error} title="Không đổi được chế độ tự động" />}
+      {waiting && !data?.syncing && (
+        <Flex className="artwork-automation-status" gap={8} align="center" wrap>
+          <Typography.Text>
+            {waiting.pictures} ảnh đang chờ gom cho AI (đủ 30 ảnh hoặc sau 10 phút sẽ hỏi)
+          </Typography.Text>
+          <Button size="small" loading={askNow.isPending} onClick={() => askNow.mutate()}>
+            Hỏi AI ngay
+          </Button>
+        </Flex>
+      )}
+      {askNow.error && <QueryError error={askNow.error} title="Không hỏi được AI" />}
       {isLoading && <Skeleton active paragraph={{ rows: 1 }} title={false} />}
       {error && (
         <QueryError error={error} title="Không đọc được số liệu artwork" />
@@ -176,38 +191,17 @@ export function ArtworkSyncPanel() {
               },
               { label: "Artwork sẵn sàng", value: c.picturesReady },
               { label: "Media đã chọn", value: c.confirmed, tone: "success" },
-              {
-                label: "Ảnh/video lỗi",
-                value: c.mediaFailed,
-                tone: c.mediaFailed ? "danger" : "default",
-              },
             ]}
           />
           <div className="scan-progress-grid">
             <ProgressPanel
-              title="Đọc chữ"
-              done={c.mediaRead}
+              title="AI so ảnh"
+              done={c.mediaReady}
               total={c.mediaTotal}
-              active={data.syncing && c.mediaRead < c.mediaTotal}
-              paused={paused}
-            />
-            <ProgressPanel
-              title="Phân tích XFeat"
-              done={c.mediaReady + c.mediaFailed}
-              total={c.mediaTotal}
-              active={
-                data.syncing && c.mediaReady + c.mediaFailed < c.mediaTotal
-              }
+              active={data.syncing && c.mediaReady < c.mediaTotal}
               paused={paused}
             />
           </div>
-          {data.syncing && c.mediaReady + c.mediaFailed >= c.mediaTotal && (
-            <ProgressPanel
-              title="Đồng bộ và đối chiếu chi tiết"
-              active
-              paused={paused}
-            />
-          )}
           <div className="resource-footer">
             Cập nhật{" "}
             <time>
@@ -223,8 +217,12 @@ export function ArtworkSyncPanel() {
               description="Chưa xử lý được video."
             />
           )}
-          {!data.modelInstalled && (
-            <Notify type="warning" title="Chưa có model so ảnh" />
+          {config.data && !config.data.aiEnabled && (
+            <Notify
+              type="warning"
+              title="Chưa bật AI so ảnh"
+              description="Bật trong Cài đặt thì app mới nhận diện được ảnh."
+            />
           )}
           {!data.syncing && data.syncError && (
             <Notify

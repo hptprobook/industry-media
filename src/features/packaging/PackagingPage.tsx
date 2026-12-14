@@ -1,6 +1,6 @@
 import { MediaGallery } from "../../components/MediaGallery";
 import { useState, type ReactNode } from "react";
-import { Button, Card, Empty, Flex, Input, Pagination, Progress, Segmented, Tag, Tooltip, Typography } from "antd";
+import { Alert, Button, Card, Empty, Flex, Input, Pagination, Progress, Segmented, Tag, Tooltip, Typography } from "antd";
 import { CaretRightOutlined, EyeInvisibleOutlined, PauseOutlined, ScanOutlined, ReloadOutlined, SettingOutlined, UndoOutlined, UploadOutlined } from "@ant-design/icons";
 import { useConfig, useUpdateConfig, usePackagingAlbums, usePackagingScan, usePackagingSetStep, usePackagingUpload, usePackagingSetIgnored, useLibraryThumbnail, useTelegramMonitorStatus } from "../../hooks/queries";
 import { MediaPreview } from "../../components/MediaPreview";
@@ -40,6 +40,8 @@ export function PackagingPage() {
       <Typography.Title level={3} style={{ margin: 0 }}>Ảnh đóng gói</Typography.Title>
       <Button icon={<SettingOutlined />} type={monitor.data && groups === 0 ? "primary" : "default"} onClick={() => navigate("telegram")}>Chọn group</Button>
     </Flex>
+    {config.data && !config.data.aiEnabled && <Alert type="warning" showIcon
+      title="Chưa bật AI: ảnh mới sẽ không được đọc mã. Bật AI trong Cài đặt." />}
     {list.data && <Controls overview={list.data} uploading={automatic} ready={!!config.data && groups > 0}
       busy={step.isPending || update.isPending} rescanning={scan.isPending}
       onStep={(name, running) => step.mutate({ step: name, running })}

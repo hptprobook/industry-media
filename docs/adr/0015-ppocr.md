@@ -2,6 +2,8 @@
 
 Date: 2026-12-09
 
+Status: superseded by [ADR 0019](0019-vilao-vision-model.md) on 2026-12-14. The local OCR and its models were removed.
+
 ## Context
 
 ocrs read the product photos poorly, and misread one digit of an OrderID (4239984191 as

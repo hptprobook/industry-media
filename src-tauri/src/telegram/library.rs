@@ -149,9 +149,6 @@ async fn delete_marked(
         }
         let thumbnail = (dirs.thumbnail)(id);
         remove(&thumbnail).await;
-        if let Some(cache) = thumbnail.parent() {
-            crate::artwork::detail_cache::remove_media(cache, id).await;
-        }
         forget(db, id, reason).await?;
         result.deleted += 1;
     }

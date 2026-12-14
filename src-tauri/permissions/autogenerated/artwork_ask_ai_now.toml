@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artwork-ask-ai-now"
+description = "Enables the artwork_ask_ai_now command without any pre-configured scope."
+commands.allow = ["artwork_ask_ai_now"]
+
+[[permission]]
+identifier = "deny-artwork-ask-ai-now"
+description = "Denies the artwork_ask_ai_now command without any pre-configured scope."
+commands.deny = ["artwork_ask_ai_now"]

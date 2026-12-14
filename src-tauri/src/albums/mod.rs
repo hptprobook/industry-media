@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use serde::Serialize;
 use sqlx::SqlitePool;
 
-use crate::artwork::local_features::VERSION as MODEL_VERSION;
 use crate::artwork::matching::Matching;
+use crate::artwork::store::MODEL_VERSION;
 use crate::core::{AppError, AppResult};
 
 #[cfg(test)]
@@ -32,9 +32,8 @@ pub struct Assigned {
 #[serde(rename_all = "camelCase")]
 pub struct Suggestion {
     pub needs_review: bool,
-    pub detail_matches: Option<usize>,
     pub sub_barcode: String,
-    /// Cosine similarity, a ranking value and not a probability.
+    /// Confidence the AI reported, 0 to 1.
     pub similarity: Option<f32>,
     /// Words of the order's artwork read in the file.
     pub words: Vec<String>,
@@ -201,7 +200,6 @@ async fn suggest(db: &SqlitePool, wanted: &[&str]) -> AppResult<HashMap<String, 
             if wanted.contains(&id.as_str()) {
                 found.entry(id.clone()).or_default().push(Suggestion {
                     needs_review: matching.ai_note(order, id).is_some(),
-                    detail_matches: ranked.detail_matches,
                     sub_barcode: order.order.sub_barcode.clone(),
                     similarity: ranked.similarity,
                     words: ranked.words,
@@ -209,38 +207,11 @@ async fn suggest(db: &SqlitePool, wanted: &[&str]) -> AppResult<HashMap<String, 
             }
         }
     }
-    for order in &matching.orders {
-        for ranked in matching.lettering_review(order) {
-            let id = &ranked.media.info.id;
-            if !wanted.contains(&id.as_str()) {
-                continue;
-            }
-            let list = found.entry(id.clone()).or_default();
-            if list
-                .iter()
-                .any(|s| s.sub_barcode == order.order.sub_barcode)
-            {
-                continue;
-            }
-            list.push(Suggestion {
-                needs_review: true,
-                detail_matches: ranked.detail_matches,
-                sub_barcode: order.order.sub_barcode.clone(),
-                similarity: None,
-                words: Vec::new(),
-            });
-        }
-    }
     for list in found.values_mut() {
         list.sort_by(|a, b| {
             let score = |s: &Suggestion| s.similarity.unwrap_or(f32::MIN);
             a.needs_review
                 .cmp(&b.needs_review)
-                .then_with(|| {
-                    crate::artwork::service::evidence_strength(b.detail_matches, &b.words).cmp(
-                        &crate::artwork::service::evidence_strength(a.detail_matches, &a.words),
-                    )
-                })
                 .then(score(b).total_cmp(&score(a)))
         });
         list.truncate(MAX_SUGGESTIONS);

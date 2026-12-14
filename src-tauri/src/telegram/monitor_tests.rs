@@ -140,10 +140,11 @@ async fn liked_cleanup_removes_album_and_late_results_cannot_restore_it() {
     tokio::fs::create_dir_all(&cache).await.unwrap();
     let preview = sync::media_thumb_path(&cache, album_id);
     tokio::fs::write(&preview, b"preview").await.unwrap();
-    artwork::save_media_text(&f.db, album_id, Ok("NAME"))
-        .await
-        .unwrap();
-    artwork::save_media(&f.db, album_id, Ok(&[vec![1.0, 0.0]]))
+    let answer = "INSERT OR REPLACE INTO ai_pairs(sha256, media_id, model, matched, confidence, reason, elapsed_ms)
+                  VALUES ('art', ?, 'test', 1, 1.0, '', 0)";
+    sqlx::query(answer)
+        .bind(album_id)
+        .execute(&f.db)
         .await
         .unwrap();
     // A sibling outside the downloaded library carries the album's reaction.
@@ -164,19 +165,13 @@ async fn liked_cleanup_removes_album_and_late_results_cannot_restore_it() {
     assert!(!preview.exists());
     assert_eq!(library::list(&f.db, "all", 10, 0).await.unwrap().total, 1);
     // An in-flight OCR/model result or a click on a stale suggestion must not restore derived rows.
-    artwork::save_media_text(&f.db, album_id, Ok("late"))
-        .await
-        .unwrap();
-    artwork::save_media(&f.db, album_id, Ok(&[vec![1.0, 0.0]]))
-        .await
-        .unwrap();
     artwork::confirm(&f.db, album_id, "stale-order", 1, Some(0.9))
         .await
         .unwrap();
     artwork::confirm_all(&f.db, "stale-order", &[(album_id.as_str(), 1, Some(0.9))])
         .await
         .unwrap();
-    for table in ["media_texts", "media_embeddings", "artwork_confirmations"] {
+    for table in ["artwork_confirmations"] {
         let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM {table} WHERE media_id = ?"
         )))

@@ -1,4 +1,4 @@
-//! Does a photo show the words of an artwork? Reading errors of one letter are tolerated.
+//! The words of the lettering the AI read in an artwork.
 
 use std::collections::HashSet;
 
@@ -11,8 +11,6 @@ const COLOURS: [&str; 12] = [
     "black", "white", "red", "green", "blue", "yellow", "orange", "pink", "purple", "brown",
     "gray", "grey",
 ];
-/// Starts a line read from lettering bent along an arc, which has lost its spaces.
-pub const CURVED: char = '⌒';
 /// Fewer letters than this are found by chance.
 const MIN_CHARS: usize = 4;
 
@@ -90,87 +88,4 @@ fn length(words: &[String]) -> usize {
 /// Whether an artwork picture says enough to be matched by its text.
 pub fn searchable(words: &[String]) -> bool {
     length(words) >= MIN_CHARS
-}
-
-/// The text of one photo or video, prepared once and compared with every order.
-pub struct Haystack {
-    words: Vec<Vec<char>>,
-    /// Everything without spaces: finds a word the reader split or glued to its neighbour.
-    squashed: String,
-    /// The lines read along an arc, each without spaces.
-    curved: Vec<String>,
-}
-
-impl Haystack {
-    pub fn new(text: &str) -> Self {
-        let lower = text.to_lowercase();
-        let split = || lower.split(|c: char| !c.is_alphanumeric());
-        Self {
-            words: split()
-                .filter(|w| !w.is_empty())
-                .map(|w| w.chars().collect())
-                .collect(),
-            squashed: split().collect(),
-            curved: lower
-                .lines()
-                .filter_map(|line| line.strip_prefix(CURVED))
-                .map(|line| line.chars().filter(|c| c.is_alphanumeric()).collect())
-                .collect(),
-        }
-    }
-
-    fn contains(&self, word: &str) -> bool {
-        let lower = word.to_lowercase();
-        let chars: Vec<char> = lower.chars().collect();
-        // A number or a short word must be exact; a long name may have lost its ornate initial.
-        let allowed = match chars.len() {
-            _ if !chars.iter().all(|c| c.is_alphabetic()) => 0,
-            0..=4 => 0,
-            5..=7 => 1,
-            _ => 2,
-        };
-        self.words
-            .iter()
-            .any(|other| *other == chars || (allowed > 0 && distance(&chars, other) <= allowed))
-            || (chars.len() >= 6 && self.squashed.contains(&lower))
-            || (chars.len() >= 5 && self.curved.iter().any(|line| along_arc(line, &lower)))
-    }
-
-    /// The artwork words found, when they make up at least half of its letters.
-    /// The second value is that share, for ordering.
-    pub fn find(&self, wanted: &[String]) -> Option<(Vec<String>, f32)> {
-        if !searchable(wanted) {
-            return None;
-        }
-        let found: Vec<String> = wanted
-            .iter()
-            .filter(|w| self.contains(w))
-            .cloned()
-            .collect();
-        let (hit, all) = (length(&found), length(wanted));
-        (hit >= MIN_CHARS && hit * 2 >= all).then(|| (found, hit as f32 / all as f32))
-    }
-}
-
-/// A word inside a line read along an arc, or such a line that stops short of the end of the
-/// word: the last letters of an arc are the ones lost.
-fn along_arc(line: &str, word: &str) -> bool {
-    let read = line.chars().count();
-    line.contains(word)
-        || (read >= 8 && read * 10 >= word.chars().count() * 7 && word.starts_with(line))
-}
-
-/// Levenshtein distance.
-fn distance(a: &[char], b: &[char]) -> usize {
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.iter().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, y) in b.iter().enumerate() {
-            let replace = diagonal + usize::from(x != y);
-            diagonal = row[j + 1];
-            row[j + 1] = replace.min(row[j] + 1).min(diagonal + 1);
-        }
-    }
-    row[b.len()]
 }
