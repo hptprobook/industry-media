@@ -1,6 +1,6 @@
 use std::net::IpAddr;
 
-use super::fetch::{is_public, picture_url};
+use super::fetch::{is_public, picture_url, FetchError};
 use super::store::{self, NewOrder};
 use super::sync::{order_of, request_sync};
 use super::text_match;
