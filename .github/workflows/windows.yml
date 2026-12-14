@@ -22,11 +22,10 @@ jobs:
     env:
       # LGPL build shipped inside the installer. Change these together with
       # src-tauri/resources/ffmpeg/NOTICE.md.
-      # Stay on 7.1: the 8.1 build imports SetThreadDescription and does not start on Windows 10
-      # 1607 or older.
-      FFMPEG_TAG: autobuild-2025-07-31-14-15
-      FFMPEG_NAME: ffmpeg-n7.1.1-56-gc2184b65d2-win64-lgpl-shared-7.1
-      FFMPEG_SHA256: c241cd1584f62cdcd3e3f5c929631dfda51c6bc494930396c6305c1aeb52a468
+      # FFmpeg 8 imports SetThreadDescription, so the installer needs Windows 10 1703 or newer.
+      FFMPEG_TAG: autobuild-2026-08-31-13-27
+      FFMPEG_NAME: ffmpeg-n8.1.2-50-g1a748fe2cd-win64-lgpl-shared-8.1
+      FFMPEG_SHA256: e9712ffbdb03ef71bbab660c75b835bfe698ef6fad0247c76d8d394a39a3db63
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -51,18 +50,6 @@ jobs:
           $from = "$env:RUNNER_TEMP\$env:FFMPEG_NAME"
           New-Item -ItemType Directory src-tauri\ffmpeg-dist | Out-Null
           Copy-Item "$from\bin\ffmpeg.exe", "$from\bin\ffprobe.exe", "$from\bin\*.dll", "$from\LICENSE.txt" src-tauri\ffmpeg-dist
-      - name: Check that the bundled FFmpeg can load on old Windows 10
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $dumpbin = & $vswhere -latest -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
-          if (-not $dumpbin) { throw "dumpbin not found" }
-          foreach ($file in Get-ChildItem src-tauri\ffmpeg-dist\* -Include *.exe, *.dll) {
-            $imports = & $dumpbin /nologo /imports $file.FullName
-            if ($LASTEXITCODE -ne 0) { throw "cannot read imports of $($file.Name)" }
-            if ($imports -match 'SetThreadDescription') { throw "$($file.Name) imports SetThreadDescription" }
-          }
       - name: Read video frames with the bundled FFmpeg
         shell: pwsh
         run: |
