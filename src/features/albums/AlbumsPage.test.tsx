@@ -72,7 +72,7 @@ describe("AlbumsPage", () => {
     expect(await screen.findByText("Gán một phần 1/3")).toBeTruthy();
     expect(screen.getByText("Đơn 4259999999")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Phát video 3" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Gán đơn" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Assign" })).toHaveProperty("disabled", true);
 
     await user.click(screen.getByRole("button", { name: "Gán 1 file gợi ý cho 4250432992" }));
     await waitFor(() => expect(mocks.albumAssign).toHaveBeenCalledWith("SB-1", ["m2"]));
@@ -104,7 +104,7 @@ describe("AlbumsPage", () => {
     await user.click(screen.getByRole("button", { name: /Xoá \(1\)/ }));
     const dialog = await screen.findByRole("dialog");
     expect(mocks.libraryDelete).not.toHaveBeenCalled();
-    await user.click(within(dialog).getByRole("button", { name: "Huỷ" }));
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(mocks.libraryDelete).not.toHaveBeenCalled();
   });
   it("deletes only confirmed files and expands supplement controls on demand", async () => {
@@ -113,7 +113,7 @@ describe("AlbumsPage", () => {
     await user.click(screen.getByRole("checkbox", { name: "File 2" }));
     await user.click(screen.getByRole("button", { name: /Xoá \(1\)/ }));
     const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Xoá file" }));
+    await user.click(within(dialog).getByRole("button", { name: "Delete file" }));
     await waitFor(() => expect(mocks.libraryDelete).toHaveBeenCalledWith(["m2"]));
     expect(mocks.uploadOrder).not.toHaveBeenCalled();
     await user.click(screen.getByText("Bổ sung ảnh/video vào đơn đã upload"));
@@ -147,7 +147,7 @@ describe("AlbumsPage", () => {
   it("does not upload mixed or unassigned files without choosing a target order", async () => {
     const user = userEvent.setup(); setup();
     await screen.findByText("Gán một phần 1/3");
-    await user.click(screen.getByRole("checkbox", { name: /Chọn hết/ }));
+    await user.click(screen.getByRole("checkbox", { name: /Select all/ }));
     expect(screen.getByRole("button", { name: /Upload \(3\)/ })).toHaveProperty("disabled", true);
     expect(mocks.uploadCheck).not.toHaveBeenCalled();
   });
@@ -158,7 +158,7 @@ describe("AlbumsPage", () => {
     await user.click(screen.getByRole("checkbox", { name: "File 3 · video" }));
     await user.click(screen.getByRole("combobox", { name: "Đơn để gán" }));
     await user.click(await screen.findByText("4250432992", { selector: ".ant-select-item-option-content *" }));
-    await user.click(screen.getByRole("button", { name: /Gán & upload/ }));
+    await user.click(screen.getByRole("button", { name: /Assign & upload/ }));
     await waitFor(() => expect(mocks.albumAssign).toHaveBeenCalledWith("SB-1", ["m2", "m3"]));
     await waitFor(() => expect(mocks.uploadCheck).toHaveBeenCalledWith("4250432992"));
     expect(mocks.albumAssign.mock.invocationCallOrder[0]).toBeLessThan(mocks.uploadCheck.mock.invocationCallOrder[0] ?? 0);

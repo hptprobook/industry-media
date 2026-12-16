@@ -54,30 +54,24 @@ export function AiSettingsCard({ config }: { config: AppConfig }) {
 
   return (
     <Card
-      title="AI so ảnh (ViLao)"
-      extra={<Tag color={hasKey.data ? "success" : "default"}>{hasKey.data ? "Đã có API key" : "Chưa có API key"}</Tag>}
+      className="ai-settings"
+      title="AI so ảnh · ViLao"
+      extra={<Tag color={hasKey.data ? "success" : "default"}>{hasKey.data ? "Đã có key" : "Chưa có key"}</Tag>}
     >
-      <Alert
-        type="warning"
-        showIcon
-        style={{ marginBottom: 12 }}
-        message="Khi bật, ảnh sản phẩm và artwork (gồm cả tên khách in trên đó) được gửi qua ViLao. Ảnh đóng gói cũng được gửi để đọc mã đơn (nhãn có thể có tên, địa chỉ khách). Mỗi lần gọi model đều trừ tiền."
-      />
-      <Flex gap={8} wrap style={{ marginBottom: 12 }}>
+      <Flex gap={8} className="ai-key-row">
         <Input.Password
           aria-label="API key ViLao"
-          placeholder={hasKey.data ? "Nhập key mới để thay" : "sk-..."}
+          placeholder={hasKey.data ? "Nhập key mới để thay" : "API key (sk-...)"}
           autoComplete="off"
           value={key}
           onChange={(e) => setKey(e.target.value)}
-          style={{ maxWidth: 360 }}
         />
         <Button disabled={!key.trim()} loading={saveKey.isPending} onClick={() => saveKey.mutate(key)}>
-          Lưu API key
+          Save key
         </Button>
         {hasKey.data && (
           <Button danger disabled={saveKey.isPending} onClick={() => saveKey.mutate("")}>
-            Xóa key
+            Delete key
           </Button>
         )}
       </Flex>
@@ -85,6 +79,7 @@ export function AiSettingsCard({ config }: { config: AppConfig }) {
         form={form}
         layout="vertical"
         initialValues={toForm(config)}
+        className="ai-form"
         onFinish={(v) =>
           update.mutate(
             { aiEnabled: v.aiEnabled, aiModel: v.aiModel ?? "", aiReviewModel: v.aiReviewModel ?? "" },
@@ -92,27 +87,18 @@ export function AiSettingsCard({ config }: { config: AppConfig }) {
           )
         }
       >
-        <Form.Item
-          name="aiEnabled"
-          label="Dùng AI để so ảnh với artwork"
-          valuePropName="checked"
-          extra="Máy này không tự nhận diện ảnh, chỉ AI làm việc đó; tắt đi thì không có gợi ý và không tự động upload. Khi bật tự động upload, file mà AI trả lời chắc chắn (và đúng chữ, nếu artwork có chữ) được gán và gửi lên đơn không cần bạn bấm, nên vẫn có thể nhầm nếu AI đoán sai."
-        >
+        <Form.Item name="aiEnabled" label="Dùng AI so ảnh" valuePropName="checked" className="ai-enabled">
           <Switch />
         </Form.Item>
-        <Form.Item name="aiModel" label="Model (cần loại đọc được ảnh)">
+        <Form.Item name="aiModel" label="Model so ảnh">
           <Select
             allowClear
             showSearch
-            placeholder="Bấm “Tải danh sách model”"
+            placeholder="Chọn model"
             options={names.map((name) => ({ value: name, label: name }))}
           />
         </Form.Item>
-        <Form.Item
-          name="aiReviewModel"
-          label="Model rà soát file còn sót"
-          extra="Dùng cho nút “Rà soát file còn sót” ở trang Album. Để trống thì dùng model ở trên."
-        >
+        <Form.Item name="aiReviewModel" label="Model rà soát">
           <Select
             allowClear
             showSearch
@@ -122,31 +108,28 @@ export function AiSettingsCard({ config }: { config: AppConfig }) {
             )}
           />
         </Form.Item>
-        <Flex gap={8} wrap style={{ marginBottom: 12 }}>
+        <Flex gap={8} wrap>
+          <Button type="primary" htmlType="submit" loading={update.isPending}>
+            Save
+          </Button>
           <Button disabled={!hasKey.data} loading={models.isPending} onClick={() => models.mutate()}>
-            Tải danh sách model
+            Load models
           </Button>
           <Button
             loading={test.isPending}
             disabled={!model || !hasKey.data}
             onClick={() => model && test.mutate(model)}
           >
-            Thử model (có tính phí)
-          </Button>
-          <Button type="primary" htmlType="submit" loading={update.isPending}>
-            Lưu cài đặt AI
+            Test model (tính phí)
           </Button>
         </Flex>
       </Form>
-      {models.data?.length === 0 && (
-        <Alert type="warning" showIcon message="ViLao không trả về model nào cho key này" />
-      )}
+      {models.data?.length === 0 && <Alert type="warning" showIcon message="Key này không có model nào" />}
       {test.data && (
         <Alert
           type="success"
           showIcon
-          message={`Thử xong sau ${(test.data.elapsedMs / 1000).toFixed(1)} giây (một lần đọc chữ và một lần chọn artwork)`}
-          description={`Chữ model đọc được trong artwork mẫu: ${test.data.text || "(không có)"}`}
+          message={`Chạy được · ${(test.data.elapsedMs / 1000).toFixed(1)} giây · đọc ra: ${test.data.text || "(trống)"}`}
         />
       )}
       {failure && <Alert type="error" showIcon message={toBackendError(failure).message} />}

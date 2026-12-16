@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { App, Button, Input, Modal } from "antd";
+import { App, Button, Input, Modal, Tooltip } from "antd";
 import { EditOutlined } from "@ant-design/icons";
 import { useMutation } from "@tanstack/react-query";
 import { backend, toBackendError } from "../services/backend";
@@ -9,10 +9,13 @@ export function NoteButton({
   subBarcode,
   mediaIds,
   title,
+  compact = false,
 }: {
   subBarcode?: string | undefined;
   mediaIds: string[];
   title: string;
+  /** Icon only, for tight places such as media tiles. */
+  compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState("");
@@ -28,14 +31,20 @@ export function NoteButton({
   });
   return (
     <>
-      <Button size="small" icon={<EditOutlined />} onClick={() => setOpen(true)}>
-        Ghi chú
-      </Button>
+      {compact ? (
+        <Tooltip title="Ghi chú cho AI">
+          <Button size="small" type="text" aria-label="Ghi chú" icon={<EditOutlined />} onClick={() => setOpen(true)} />
+        </Tooltip>
+      ) : (
+        <Button size="small" icon={<EditOutlined />} onClick={() => setOpen(true)}>
+          Ghi chú
+        </Button>
+      )}
       <Modal
         title={title}
         open={open}
-        okText="Lưu"
-        cancelText="Huỷ"
+        okText="Save"
+        cancelText="Cancel"
         confirmLoading={save.isPending}
         okButtonProps={{ disabled: !note.trim() }}
         onOk={() => save.mutate()}

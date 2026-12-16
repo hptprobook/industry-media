@@ -38,6 +38,9 @@ pub struct Job {
     pub updated_at: i64,
     #[serde(skip)]
     pub idempotency_key: String,
+    /// The step a running job reported (`Progress::step`); not stored.
+    #[sqlx(skip)]
+    pub step: Option<String>,
 }
 
 #[derive(Debug, Clone)]

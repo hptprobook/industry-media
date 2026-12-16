@@ -298,10 +298,13 @@ export const useArtworkOverview = () =>
 export const useArtworkOrders = (limit: number, offset: number) => {
   const overview = useArtworkOverview().data;
   const counts = overview?.counts;
+  // Read the page again only when what it shows can have changed. The queue is read every minute
+  // (`lastSyncedAt`), and polling during a sync re-sent the whole page every 3 seconds.
   const version = counts
     ? [
         overview.syncing,
-        counts.lastSyncedAt,
+        counts.orders,
+        counts.mediaReady,
         counts.mediaTotal,
         counts.confirmed,
       ].join(":")
@@ -310,7 +313,6 @@ export const useArtworkOrders = (limit: number, offset: number) => {
     queryKey: ["artwork", "orders", limit, offset, version],
     queryFn: () => backend.artworkOrders(limit, offset),
     placeholderData: (previous) => previous,
-    refetchInterval: overview?.syncing ? 3_000 : false,
     // Thumbnails are large; discard pages from previous syncs instead of retaining their data URLs.
     gcTime: 0,
     staleTime: Infinity,
@@ -408,10 +410,14 @@ export function useArtworkConfirm() {
 export function useArtworkReject() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: ArtworkRejectInput | { restore: string }) =>
+    mutationFn: (
+      input: ArtworkRejectInput | { restore: string } | { subBarcode: string; mediaIds: string[] },
+    ) =>
       "restore" in input
         ? backend.artworkRestoreRejected(input.restore)
-        : backend.artworkReject(input),
+        : "mediaIds" in input
+          ? backend.artworkRejectAll(input.subBarcode, input.mediaIds)
+          : backend.artworkReject(input),
     // Stays pending until the lists are redrawn, so nothing is clicked on an outdated one.
     onSuccess: () =>
       Promise.all(

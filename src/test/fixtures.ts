@@ -45,6 +45,7 @@ export const systemFixture: SystemInfo = {
   usedMemoryBytes: 8 * 1024 ** 3,
   processMemoryBytes: 80 * 1024 ** 2,
   processCpuPercent: 0.4,
+  processCpuCores: 0.03,
   dataDisk: { mountPoint: "/", totalBytes: 500 * 1024 ** 3, availableBytes: 200 * 1024 ** 3 },
   uptimeSeconds: 65,
 };

@@ -8,20 +8,18 @@ export type PageKey =
   | "packaging"
   | "artwork"
   | "jobs"
-  | "aiTrial"
   | "settings"
   | "logs";
 export const PAGE_LABELS: Record<PageKey, string> = {
-  dashboard: "Tổng quan",
+  dashboard: "Dashboard",
   artwork: "Media",
-  packaging: "Ảnh đóng gói",
-  library: "Ảnh & video",
+  packaging: "Packing",
+  library: "Library",
   albums: "Album",
   telegram: "Telegram",
-  jobs: "Hàng đợi",
-  aiTrial: "Thử so ảnh AI",
-  settings: "Cài đặt",
-  logs: "Nhật ký",
+  jobs: "Queue",
+  settings: "Settings",
+  logs: "Log",
 };
 export const NavigationContext = createContext<(page: PageKey) => void>(
   () => {},

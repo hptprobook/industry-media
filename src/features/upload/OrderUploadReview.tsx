@@ -45,7 +45,7 @@ export function CancelUpload({ pwOrderId }: { pwOrderId: string }) {
           disabled={cancel.isSuccess}
           onClick={() => cancel.mutate(pwOrderId)}
         >
-          {cancel.isSuccess ? "Đang huỷ…" : "Hủy upload"}
+          {cancel.isSuccess ? "Đang cancel…" : "Cancel upload"}
         </Button>
       </div>
       {cancel.error && <QueryError error={cancel.error} title="Chưa huỷ được" />}
@@ -152,8 +152,8 @@ export function OrderCard({
             {sent && (
               <Popconfirm
                 title={`Gửi lại đơn ${code} sang Pending Approval?`}
-                okText="Gửi"
-                cancelText="Hủy"
+                okText="Send"
+                cancelText="Cancel"
                 onConfirm={() => onApprove(code)}
               >
                 <Button
@@ -161,7 +161,7 @@ export function OrderCard({
                   disabled={busy || !!order.problem}
                   loading={!!approval?.isPending}
                 >
-                  Gửi lại Pending Approval
+                  Resend Pending Approval
                 </Button>
               </Popconfirm>
             )}
@@ -180,7 +180,7 @@ export function OrderCard({
                   .filter(Boolean)
                   .join(" ")}
                 okText="Upload"
-                cancelText="Hủy"
+                cancelText="Cancel"
                 onConfirm={() =>
                   onUpload(
                     code,
@@ -194,7 +194,7 @@ export function OrderCard({
                   disabled={busy || !!order.problem}
                   loading={!!upload?.isPending}
                 >
-                  Upload đơn này ({sendable.length})
+                  Upload ({sendable.length})
                 </Button>
               </Popconfirm>
             )}

@@ -6,6 +6,7 @@
 
 pub mod ai;
 pub mod automation;
+pub mod describe;
 pub mod explain;
 pub mod fetch;
 pub mod frames;

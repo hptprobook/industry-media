@@ -52,16 +52,51 @@ pub enum Outcome {
     },
 }
 
+/// Steps of running jobs, by job id. Kept in memory only: a step means nothing after a restart.
+static STEPS: std::sync::LazyLock<Mutex<HashMap<String, String>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+/// What a running job is doing now, if it said so.
+pub fn step_of(job_id: &str) -> Option<String> {
+    STEPS.lock().ok()?.get(job_id).cloned()
+}
+
 #[derive(Default)]
-pub struct Progress(AtomicU8);
+pub struct Progress {
+    percent: AtomicU8,
+    job_id: Option<String>,
+}
 
 impl Progress {
+    fn for_job(job_id: &str) -> Self {
+        Self {
+            percent: AtomicU8::new(0),
+            job_id: Some(job_id.to_owned()),
+        }
+    }
+
     pub fn set(&self, percent: u8) {
-        self.0.store(percent.min(100), Ordering::Relaxed);
+        self.percent.store(percent.min(100), Ordering::Relaxed);
     }
 
     pub fn get(&self) -> u8 {
-        self.0.load(Ordering::Relaxed)
+        self.percent.load(Ordering::Relaxed)
+    }
+
+    /// Names the step the job is in, for people watching it; the percentage stays per step.
+    pub fn step(&self, text: impl Into<String>) {
+        self.set(0);
+        if let (Some(id), Ok(mut steps)) = (&self.job_id, STEPS.lock()) {
+            steps.insert(id.clone(), text.into());
+        }
+    }
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        if let (Some(id), Ok(mut steps)) = (&self.job_id, STEPS.lock()) {
+            steps.remove(id);
+        }
     }
 }
 
@@ -240,7 +275,7 @@ impl JobEngine {
             return;
         };
         handler.state_changed(&job).await;
-        let progress = Progress::default();
+        let progress = Progress::for_job(&job.id);
         let limit = Duration::from_secs(u64::try_from(job.timeout_seconds).unwrap_or(1));
         let result = tokio::select! {
             biased;

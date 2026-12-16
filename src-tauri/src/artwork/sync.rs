@@ -195,6 +195,11 @@ pub fn full_artwork_path(cache_dir: &Path, sha: &str) -> PathBuf {
     cache_dir.join(format!("{sha}-full.jpg"))
 }
 
+/// An artwork as it is sent to the model at one size (see `ai::artwork_picture`).
+pub fn sent_artwork_path(cache_dir: &Path, sha: &str, side: u32) -> PathBuf {
+    cache_dir.join(format!("{sha}-{side}.jpg"))
+}
+
 fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -365,6 +370,7 @@ impl ArtworkSyncHandler {
         let token = session::token_for(self.secrets.as_ref(), &base).map_err(|e| fail(e.code()))?;
         let client =
             HttpIndustryClient::new(self.http.clone(), &base).map_err(|e| fail(e.code()))?;
+        progress.step("Đọc hàng chờ Media từ Industry");
         refresh_queue(&self.db, &client, &token)
             .await
             .map_err(|error| {
@@ -378,7 +384,9 @@ impl ArtworkSyncHandler {
                     _ => Outcome::Retry(error.code().into()),
                 }
             })?;
+        progress.step("Tải artwork của các đơn");
         cache_pictures(&self.db, &self.cache_dir, self.fetcher.as_ref(), progress).await?;
+        progress.step("Tạo ảnh nhỏ cho ảnh/video");
         cache_media_thumbs(&self.db, &self.media_dir, &self.cache_dir).await?;
         let Some(model) = config.active_ai_model() else {
             return Ok(());
@@ -391,6 +399,7 @@ impl ArtworkSyncHandler {
             &self.media_dir,
             &ai,
             automatic,
+            |step| progress.step(step),
             |p| progress.set(p),
         )
         .await

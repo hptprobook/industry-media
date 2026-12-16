@@ -31,7 +31,7 @@ describe("DesktopSettingsCard", () => {
     await user.click(background);
     await user.click(startup);
     expect(mocks.desktopUpdateSettings).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Lưu cài đặt chạy nền" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(mocks.desktopUpdateSettings.mock.calls[0]?.[0]).toEqual({ runInBackground: true, launchAtLogin: true }));
   });
   it("allows both preferences to be disabled again", async () => {
@@ -40,7 +40,7 @@ describe("DesktopSettingsCard", () => {
     mount();
     await user.click(await screen.findByRole("switch", { name: "Tiếp tục chạy khi đóng cửa sổ" }));
     await user.click(screen.getByRole("switch", { name: "Khởi động cùng Windows/macOS" }));
-    await user.click(screen.getByRole("button", { name: "Lưu cài đặt chạy nền" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(mocks.desktopUpdateSettings.mock.calls[0]?.[0]).toEqual({ runInBackground: false, launchAtLogin: false }));
   });
   it("shows a failed save without reporting success", async () => {
@@ -48,7 +48,7 @@ describe("DesktopSettingsCard", () => {
     const user = userEvent.setup();
     mount();
     await user.click(await screen.findByRole("switch", { name: "Khởi động cùng Windows/macOS" }));
-    await user.click(screen.getByRole("button", { name: "Lưu cài đặt chạy nền" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByText(/Login item bị từ chối/)).toBeTruthy();
     expect(screen.queryByText("Đã lưu cài đặt chạy nền")).toBeNull();
   });

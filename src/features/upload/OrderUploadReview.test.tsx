@@ -26,7 +26,7 @@ describe("OrderUploadReview", () => {
         toRemove: 0, files: [],
       }} busy={false} onUpload={vi.fn()} onApprove={approve} />
     </AppProviders>);
-    expect(screen.getByRole("button", { name: "Gửi lại Pending Approval" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Resend Pending Approval" }).hasAttribute("disabled")).toBe(true);
     expect(approve).not.toHaveBeenCalled();
   });
 

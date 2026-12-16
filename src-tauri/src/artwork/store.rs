@@ -396,6 +396,23 @@ pub async fn reject(db: &SqlitePool, media_id: &str, sub_barcode: &str) -> AppRe
     Ok(())
 }
 
+/// Marks several suggestions of one order wrong at once, all or none.
+pub async fn reject_many(db: &SqlitePool, media_ids: &[String], sub_barcode: &str) -> AppResult<()> {
+    let mut tx = db.begin().await?;
+    for media_id in media_ids {
+        sqlx::query(
+            "INSERT OR IGNORE INTO artwork_rejections (media_id, sub_barcode)
+             SELECT id, ?2 FROM telegram_media WHERE id = ?1",
+        )
+        .bind(media_id)
+        .bind(sub_barcode)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Takes back every "wrong" answer of one order.
 pub async fn restore_rejected(db: &SqlitePool, sub_barcode: &str) -> AppResult<()> {
     sqlx::query("DELETE FROM artwork_rejections WHERE sub_barcode = ?")

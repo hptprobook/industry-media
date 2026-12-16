@@ -8,12 +8,33 @@ use std::time::Duration;
 
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use tokio::process::Command;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 pub(super) const VIDEO_FRAMES: u32 = 2;
 const FRAME_MAX_WIDTH: u32 = 960;
 const FFMPEG_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SIDE: u32 = 10_000;
 const MAX_ALLOC: u64 = 512 * 1024 * 1024;
+/// FFmpeg and FFprobe runs at a time, each limited to one decoding thread: without a limit every
+/// preview asked for at once starts its own FFmpeg, and each one takes every core.
+const PARALLEL: u32 = 2;
+/// Niceness of FFmpeg on Linux and macOS: the system hands the CPU to anything else first.
+const NICENESS: &str = "15";
+
+static RUNS: Semaphore = Semaphore::const_new(PARALLEL as usize);
+
+/// A turn to run FFmpeg. When the machine is already busy (load above its cores), a run takes
+/// every turn, so only one runs at a time.
+async fn turn() -> Option<SemaphorePermit<'static>> {
+    let permits = if busy() { PARALLEL } else { 1 };
+    RUNS.acquire_many(permits).await.ok()
+}
+
+fn busy() -> bool {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+    // No load average (Windows): never counted as busy.
+    sysinfo::System::load_average().is_ok_and(|load| load.one > cores)
+}
 
 /// Decodes a picture with bounded dimensions and applies its EXIF orientation.
 pub fn decode(bytes: &[u8]) -> Option<DynamicImage> {
@@ -55,15 +76,26 @@ fn find_in(name: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBu
 }
 
 async fn run(tool: &Path, args: &[&std::ffi::OsStr]) -> Option<Vec<u8>> {
-    let mut command = Command::new(tool);
+    let _turn = turn().await?;
+    // `nice` lowers the priority where it exists; without it FFmpeg runs as before.
+    let nice = if cfg!(unix) { find_tool("nice") } else { None };
+    let mut command = match &nice {
+        Some(nice) => {
+            let mut command = Command::new(nice);
+            command.args(["-n", NICENESS]).arg(tool);
+            command
+        }
+        None => Command::new(tool),
+    };
     command
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    // CREATE_NO_WINDOW: otherwise every FFmpeg call flashes a console window.
+    // CREATE_NO_WINDOW: otherwise every FFmpeg call flashes a console window;
+    // BELOW_NORMAL_PRIORITY_CLASS: other programs get the CPU first.
     #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
+    command.creation_flags(0x0800_0000 | 0x0000_4000);
     let output = command.output();
     let output = tokio::time::timeout(FFMPEG_TIMEOUT, output)
         .await
@@ -147,6 +179,10 @@ async fn sample(path: &Path, count: u32) -> Result<Vec<DynamicImage>, FrameError
             "-nostdin",
             "-v",
             "error",
+            "-threads",
+            "1",
+            "-filter_threads",
+            "1",
             "-protocol_whitelist",
             "file,pipe",
             "-ss",

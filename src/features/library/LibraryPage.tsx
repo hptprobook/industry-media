@@ -84,9 +84,9 @@ export function LibraryPage() {
       title: `Xoá ${ids.length} ảnh/video khỏi máy này?`,
       content:
         "File bị xoá hẳn, không vào Thùng rác, và không được tải lại. Kết quả nhận diện và đơn đã gán cho các file này cũng mất. Tin nhắn trên Telegram vẫn còn.",
-      okText: "Xoá",
+      okText: "Delete",
       okButtonProps: { danger: true },
-      cancelText: "Huỷ",
+      cancelText: "Cancel",
       onOk: async () => {
         try {
           const result = await remove.mutateAsync(ids);
@@ -115,7 +115,7 @@ export function LibraryPage() {
   return (
     <Flex vertical gap={16}>
       <Typography.Title level={3} style={{ margin: 0 }}>
-        Ảnh & video
+        Library
       </Typography.Title>
       <Card className="library-toolbar">
         <Flex vertical gap={12}>
@@ -154,13 +154,13 @@ export function LibraryPage() {
               Chọn cả trang
             </Checkbox>
             <Button disabled={total === 0} onClick={() => void selectAll()}>
-              Chọn tất cả ({total})
+              Select all ({total})
             </Button>
             <Button
               disabled={selected.size === 0}
               onClick={() => setSelected(new Set())}
             >
-              Bỏ chọn
+              Unselect
             </Button>
             <Button
               danger

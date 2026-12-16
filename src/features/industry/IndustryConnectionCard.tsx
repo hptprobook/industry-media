@@ -147,7 +147,7 @@ export function IndustryConnectionCard({
               loading={test.isPending}
               onClick={runTest}
             >
-              Kiểm tra kết nối
+              Test connection
             </Button>
             {(state === "active" || state === "unverified") && (
               <Button
@@ -155,7 +155,7 @@ export function IndustryConnectionCard({
                 loading={logout.isPending}
                 onClick={onLogout}
               >
-                Đăng xuất
+                Logout
               </Button>
             )}
           </Flex>
@@ -200,7 +200,7 @@ export function IndustryConnectionCard({
                 icon={<LoginOutlined />}
                 loading={login.isPending}
               >
-                Đăng nhập
+                Login
               </Button>
             </Form>
           )}

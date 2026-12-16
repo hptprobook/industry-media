@@ -96,15 +96,15 @@ describe("JobsPage", () => {
     renderPage();
     await screen.findByText("Xưởng ảnh · tin 8");
 
-    await user.click(screen.getByRole("button", { name: /Thử lại$/ }));
+    await user.click(screen.getByRole("button", { name: /Retry$/ }));
     await waitFor(() => expect(mocks.jobsRetry).toHaveBeenCalledWith("job-2"));
 
-    await user.click(screen.getByRole("button", { name: /Thử lại job lỗi/ }));
+    await user.click(screen.getByRole("button", { name: /Retry job lỗi/ }));
     await waitFor(() =>
       expect(mocks.jobsRetryFailed).toHaveBeenCalledWith(null),
     );
 
-    await user.click(screen.getByRole("button", { name: /Tạm dừng$/ }));
+    await user.click(screen.getByRole("button", { name: /Pause$/ }));
     await waitFor(() =>
       expect(mocks.jobsSetPaused.mock.calls[0]?.[0]).toEqual({
         category: "download",
@@ -118,10 +118,10 @@ describe("JobsPage", () => {
     renderPage();
     await screen.findByText("Xưởng ảnh · tin 7");
 
-    const [first] = screen.getAllByRole("button", { name: /Hủy$/ });
+    const [first] = screen.getAllByRole("button", { name: /Cancel$/ });
     await user.click(first as HTMLElement);
     expect(mocks.jobsCancel).not.toHaveBeenCalled();
-    await user.click(await screen.findByRole("button", { name: "Hủy job" }));
+    await user.click(await screen.findByRole("button", { name: "Cancel job" }));
     await waitFor(() => expect(mocks.jobsCancel).toHaveBeenCalledWith("job-1"));
   });
 });

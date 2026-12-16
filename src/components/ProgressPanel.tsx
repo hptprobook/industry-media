@@ -38,7 +38,7 @@ export function ProgressPanel({
               : "")}
         </span>
         {paused ? (
-          <Tag color="warning">Tạm dừng</Tag>
+          <Tag color="warning">Paused</Tag>
         ) : active ? (
           <Tag color="processing">Đang chạy</Tag>
         ) : null}

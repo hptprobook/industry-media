@@ -11,7 +11,7 @@ import {
 import type { MediaRef } from "../../types/api";
 import { useUploadQueue } from "../upload/UploadQueue";
 
-const SIZE = 160;
+const SIZE = 120;
 
 /** What the order has been given, what else came in the same Telegram group, and the way to upload. */
 export function OrderMedia({
@@ -78,7 +78,7 @@ export function OrderMedia({
               disabled={assign.isPending}
               onClick={() => add(siblings)}
             >
-              Thêm hết vào đơn
+              Add all
             </Button>
           </Flex>
           <Flex gap={12} wrap>

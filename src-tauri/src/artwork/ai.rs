@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine;
 use futures_util::future::join_all;
@@ -17,13 +17,13 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::SqlitePool;
 
-use super::matching::{same_lettering, AUTO_CONFIDENCE};
-use super::{frames, store, sync, text_match, waiting};
+use super::matching::AUTO_CONFIDENCE;
+use super::{describe, store, sync, text_match, waiting};
 use crate::core::{AppError, AppResult};
 use crate::security::SecretStore;
 
 /// Longest side sent to the model.
-const SIDE: u32 = 1024;
+pub(crate) const SIDE: u32 = 1024;
 /// Label text is small, so packaging photos are sent larger than artwork.
 pub const LABEL_SIDE: u32 = 1600;
 const ORDER_CODE_PROMPT: &str = "Each picture is labelled \"Photo N\" and shows a different packed \
@@ -47,10 +47,9 @@ pub struct LabelRead {
     #[serde(default)]
     pub codes: Vec<String>,
 }
-/// Designs kept for one media after comparing readings.
-const SHORTLIST: usize = 6;
-/// Designs offered in one question, which covers the shortlists of all its media.
-pub const MAX_DESIGNS: usize = 16;
+/// Designs offered in one question; a media with more is asked in several. Kept low: with
+/// sixteen, the model has described one design and answered with the number of another.
+pub const MAX_DESIGNS: usize = 8;
 /// Product pictures in one question. ViLao charges a minimum per request, so fewer, fuller
 /// questions cost less.
 pub const MAX_PICTURES: usize = 30;
@@ -100,11 +99,11 @@ the design. \
 Answer with only a JSON object {\"products\": [{\"product\": integer, \"text\": string, \
 \"subject\": string}]} with one entry per number.";
 
-const PICK_PROMPT: &str =
-    "Each picture labelled \"Design N\" is the print design of a different custom order. Each \
-picture labelled \"Product N\" shows a finished product; pictures with the same number show the \
-same product, and different numbers may be made from different designs. For every product number, \
-judged on its own, decide which design it was made from. Names, dates and numbers must be \
+/// How a product is compared with a design, shared by the question that picks a design and the one
+/// that checks the pick. A macro, so that both prompts stay one string literal.
+macro_rules! same_design_rules {
+    () => {
+        "Names, dates and numbers must be \
 identical: the same template with another name is NOT a match. The artwork, its layout and its \
 figures must also agree. Sharing a theme or a few objects is NOT enough: compare the complete \
 composition, object shapes, relative positions and every design inscription on both sides. \
@@ -113,22 +112,59 @@ cm, mm), measurement lines/arrows, fire-roasting processing notes, colour swatch
 labels and paint codes (GY24, TDP141, RAL codes, hex colours). Do not require those annotations \
 on the finished product or count them as missing/added design elements. This exception applies \
 only to production annotations, never to actual design lettering, names, dates or slogans. \
-Accessories are not part of the design either: stakes or posts that hold a sign in the ground, \
-hanging chains, ropes, hooks, screws, and the tabs or holes they attach to. A product photographed \
-without them, or with them apart, still matches; never count them as missing, added or different. \
-Read stylized names letter by letter; do not assume two different names are equal or replace an \
-unfamiliar name with a familiar one. If a name cannot be verified, use choice 0. Reject any \
-missing or added major element, such as a clock, or any missing, added or changed name or phrase. \
-For example, a house/keys/SOLD clock design does NOT match a house/keys/SOLD nameplate with \
-JAMIE SERHANT and no clock. When the pictures agree in every figure and detail and one name \
-differs only by a letter that the lettering style can explain, choose that design and give both \
-spellings in the reason. A single crest initial repeating the same complete name is allowed; \
-it never excuses a different or incomplete name. Ignore the background, lighting, angle and material colour. Use choice 0 \
-when no design fits or when unsure. Answer with only a JSON object {\"products\": [{\"product\": \
-integer, \"choice\": design number, \"confidence\": number from 0 to 1, \"reason\": text in \
-Vietnamese of at most 60 words naming the figures, details and layout that agree, the lettering \
-read on the design and on the product, and every difference; with choice 0 name the closest design \
-and what differs}]} with one entry per product number.";
+Hardware added in production is not part of the design either: clock hands and the clock \
+movement, wind-chime bells, strikers and chimes, stakes or posts that hold a sign in the ground, \
+hanging chains, rings, ropes, hooks, screws, brackets, LED strips and wiring, the tabs or holes \
+they attach to, and stands or bases, also when the artwork sheet draws a base or stand apart \
+from the design. A product photographed with or without them still matches; never count them as \
+missing, added or different. The numerals of a clock face are part of the clock, not lettering. \
+A design sheet may show several copies of one design side by side, each with another name, for an \
+order of several pieces: a product that agrees with any one copy matches, and a photo may show one \
+or several of those copies. \
+The black band with a white number at the top of a design picture only labels it; it is not part \
+of the design. Read stylized names letter by letter; do not assume two different names are equal \
+or replace an unfamiliar name with a familiar one. A name that cannot be verified is not a match. \
+Reject any missing or added major element, such as a whole clock face, or any missing, added or \
+changed name or phrase. For example, a house/keys/SOLD clock design does NOT match a house/keys/SOLD nameplate \
+with JAMIE SERHANT and no clock. But a wind-chime design whose small charms are drawn without \
+bells DOES match a product with bells hanging under those charms, and a clock face drawn without \
+hands DOES match a clock with hands: hardware never decides. A photo may show only part of the \
+product, such as a close-up of its lettering or of one figure: it matches when everything visible \
+agrees with the design; never reject it for what lies outside the frame. When the pictures agree in every figure and detail and one name \
+differs only by a letter that the lettering style can explain, it is the same design; give both \
+spellings in the reason. A single crest initial repeating the same complete name is allowed; it \
+never excuses a different or incomplete name. Ignore the background, lighting, angle and material \
+colour. "
+    };
+}
+
+const PICK_PROMPT: &str = concat!(
+    "Each picture labelled \"Design N\" is the print design of a different custom order, and N is \
+also printed in white in the black band at the top of that picture. Each picture labelled \
+\"Product N\" shows a finished product; pictures with the same number show the same product, and \
+different numbers may be made from different designs. For every product number, judged on its \
+own, decide which design it was made from. Before answering, read the number printed on the \
+design you chose: \"choice\" must be that number, and the reason must start with \"Design N:\" \
+using the same number. ",
+    same_design_rules!(),
+    "Use choice 0 when no design fits or when unsure. Answer with only a JSON object \
+{\"products\": [{\"product\": integer, \"choice\": design number, \"confidence\": number from 0 \
+to 1, \"reason\": text in Vietnamese of at most 60 words naming the figures, details and layout \
+that agree, the lettering read on the design and on the product, and every difference; with \
+choice 0 name the closest design and what differs}]} with one entry per product number."
+);
+
+/// Asked about every pick, with only the chosen design beside the product: a model shown many
+/// designs has described one and answered with the number of another.
+const CONFIRM_PROMPT: &str = concat!(
+    "The picture labelled \"Design\" is the print design of a custom order. The pictures labelled \
+\"Product\" show one finished product. Decide whether the product was made from this design. ",
+    same_design_rules!(),
+    "When unsure, answer false. Answer with only a JSON object {\"same\": boolean, \"confidence\": \
+number from 0 to 1, \"reason\": text in Vietnamese of at most 60 words naming what agrees and \
+every difference}."
+);
+
 
 #[derive(Debug, thiserror::Error)]
 pub enum AiError {
@@ -236,11 +272,12 @@ fn product_parts(products: &[&[String]]) -> Vec<Part> {
 }
 
 fn reading_of(lettering: Lettering) -> String {
-    format!(
-        "{}{SUBJECT_MARK}{}",
-        lettering.text.replace(SUBJECT_MARK, " "),
-        lettering.subject
-    )
+    reading(&lettering.text, &lettering.subject)
+}
+
+/// A saved reading: the lettering, then the subject keywords.
+pub(super) fn reading(text: &str, subject: &str) -> String {
+    format!("{}{SUBJECT_MARK}{subject}", text.replace(SUBJECT_MARK, " "))
 }
 
 /// Separates the lettering from the subject keywords in a saved reading.
@@ -248,10 +285,6 @@ const SUBJECT_MARK: &str = "\n#";
 
 pub(super) fn lettering_of(reading: &str) -> &str {
     reading.split(SUBJECT_MARK).next().unwrap_or_default()
-}
-
-fn subject_of(reading: &str) -> &str {
-    reading.split_once(SUBJECT_MARK).map_or("", |(_, s)| s)
 }
 
 pub struct Vilao {
@@ -264,7 +297,7 @@ pub struct Vilao {
 }
 
 /// The JSON object inside an answer; models often wrap it in prose or a code block.
-fn json_object<T: DeserializeOwned>(content: &str) -> Result<T, AiError> {
+pub(super) fn json_object<T: DeserializeOwned>(content: &str) -> Result<T, AiError> {
     let start = content.find('{').ok_or(AiError::BadAnswer)?;
     let end = content.rfind('}').ok_or(AiError::BadAnswer)?;
     let object = content.get(start..=end).ok_or(AiError::BadAnswer)?;
@@ -402,7 +435,11 @@ impl Vilao {
         Ok(models.data.into_iter().map(|m| m.id).collect())
     }
 
-    async fn chat<T: DeserializeOwned>(&self, prompt: &str, parts: &[Part]) -> Result<T, AiError> {
+    pub(super) async fn chat<T: DeserializeOwned>(
+        &self,
+        prompt: &str,
+        parts: &[Part],
+    ) -> Result<T, AiError> {
         #[derive(Deserialize)]
         struct Reply {
             choices: Vec<Choice>,
@@ -495,12 +532,19 @@ impl Vilao {
             .collect())
     }
 
-    /// One question: which of these designs, if any, each product was made from.
+    /// Which of these designs, if any, each product was made from: one question with every
+    /// design numbered on its picture, then a question per pick with only that design, so a number
+    /// given for the wrong picture is not taken (see `confirmed`).
     pub async fn pick(
         &self,
         designs: &[String],
         products: &[&[String]],
     ) -> Result<Vec<Option<Pick>>, AiError> {
+        let designs: Vec<String> = designs
+            .iter()
+            .enumerate()
+            .map(|(i, image)| numbered(image, i + 1))
+            .collect();
         let mut question: Vec<Part> = designs
             .iter()
             .enumerate()
@@ -514,18 +558,196 @@ impl Vilao {
                 *slot = None;
             }
             if let Some(pick) = slot {
-                // Some models answer in percent.
-                if pick.confidence > 1.0 {
-                    pick.confidence /= 100.0;
-                }
-                pick.confidence = pick.confidence.clamp(0.0, 1.0);
+                pick.confidence = unit(pick.confidence);
             }
         }
         if picks.iter().all(Option::is_none) {
             return Err(AiError::BadAnswer);
         }
-        Ok(picks)
+        let mut checked = Vec::with_capacity(picks.len());
+        let asked: Vec<_> = products.iter().zip(picks).collect();
+        for group in asked.chunks(PARALLEL) {
+            let answers = join_all(group.iter().map(|(pictures, pick)| {
+                let designs = &designs;
+                async move {
+                    match pick {
+                        Some(pick) => self.confirmed(designs, pictures, pick.clone()).await,
+                        None => Ok(None),
+                    }
+                }
+            }))
+            .await;
+            for answer in answers {
+                checked.push(answer?);
+            }
+        }
+        if checked.iter().all(Option::is_none) {
+            return Err(AiError::BadAnswer);
+        }
+        Ok(checked)
     }
+
+    /// The pick once it has been asked about with only its design, and with the design its reason
+    /// names when that differs: the first one the check accepts, or choice 0 when none is. `None`
+    /// when a check had no usable answer, so the product is asked about again.
+    async fn confirmed(
+        &self,
+        designs: &[String],
+        pictures: &[String],
+        pick: Pick,
+    ) -> Result<Option<Pick>, AiError> {
+        if pick.choice == 0 {
+            return Ok(Some(pick));
+        }
+        let mut candidates = vec![pick.choice];
+        if let Some(named) = named_design(&pick.reason)
+            .filter(|n| *n != pick.choice && (1..=designs.len()).contains(n))
+        {
+            candidates.push(named);
+        }
+        let mut refused = String::new();
+        for choice in candidates {
+            let Some(design) = designs.get(choice - 1) else {
+                continue;
+            };
+            let check = match self.confirm(design, pictures, "").await {
+                Ok(check) => check,
+                Err(AiError::BadAnswer) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            if check.same {
+                let reason = if choice == pick.choice {
+                    pick.reason
+                } else {
+                    format!("Design {choice}: {}", check.reason)
+                };
+                return Ok(Some(Pick {
+                    choice,
+                    confidence: pick.confidence.min(unit(check.confidence)),
+                    reason,
+                }));
+            }
+            refused = format!("Kiểm tra lại Design {choice} không khớp: {}", check.reason);
+        }
+        Ok(Some(Pick {
+            choice: 0,
+            confidence: 0.0,
+            reason: refused,
+        }))
+    }
+
+    /// Whether one product was made from one design; `hint` adds what is particular to its
+    /// product line.
+    pub(super) async fn confirm(
+        &self,
+        design: &str,
+        pictures: &[String],
+        hint: &str,
+    ) -> Result<Check, AiError> {
+        let mut question = vec![("Design".to_string(), design.to_string())];
+        question.extend(parts("Product", pictures));
+        // The note on the product line comes first: it says what the general rules let pass.
+        let prompt = if hint.is_empty() {
+            CONFIRM_PROMPT.to_string()
+        } else {
+            format!("{hint} These notes on the product line come before the rules below. {CONFIRM_PROMPT}")
+        };
+        self.chat(&prompt, &question).await
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct Check {
+    pub same: bool,
+    #[serde(default)]
+    pub confidence: f32,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// A confidence from 0 to 1; some models answer in percent.
+pub(super) fn unit(confidence: f32) -> f32 {
+    let confidence = if confidence > 1.0 {
+        confidence / 100.0
+    } else {
+        confidence
+    };
+    confidence.clamp(0.0, 1.0)
+}
+
+/// The design a reason starts by describing, as in "Design 11: ..." or "Khớp với Design 11".
+fn named_design(reason: &str) -> Option<usize> {
+    let at = reason.find("Design ")? + "Design ".len();
+    let digits: String = reason[at..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+/// Digits 0 to 9 on a 3 by 5 grid, one row per entry, high bit on the left.
+const DIGITS: [[u8; 5]; 10] = [
+    [0b111, 0b101, 0b101, 0b101, 0b111],
+    [0b010, 0b110, 0b010, 0b010, 0b111],
+    [0b111, 0b001, 0b111, 0b100, 0b111],
+    [0b111, 0b001, 0b111, 0b001, 0b111],
+    [0b101, 0b101, 0b111, 0b001, 0b001],
+    [0b111, 0b100, 0b111, 0b001, 0b111],
+    [0b111, 0b100, 0b111, 0b101, 0b111],
+    [0b111, 0b001, 0b001, 0b001, 0b001],
+    [0b111, 0b101, 0b111, 0b101, 0b111],
+    [0b111, 0b101, 0b111, 0b001, 0b111],
+];
+
+/// The picture with a black band above it holding its number in white, drawn here rather than
+/// with a font so nothing has to be bundled.
+fn with_number(image: &DynamicImage, number: usize) -> image::RgbImage {
+    let art = image.to_rgb8();
+    let cell = (art.width().max(art.height()) / 100).max(6);
+    let digits = number.to_string();
+    let wide = cell * (1 + 4 * u32::try_from(digits.len()).unwrap_or(1));
+    let band = cell * 7;
+    let mut out = image::RgbImage::from_pixel(
+        art.width().max(wide),
+        art.height() + band,
+        image::Rgb([0, 0, 0]),
+    );
+    image::imageops::replace(&mut out, &art, 0, i64::from(band));
+    let mut left = cell;
+    for digit in digits.bytes() {
+        let rows = DIGITS[usize::from(digit - b'0')];
+        for (row, bits) in (0u32..).zip(rows) {
+            for column in 0..3u32 {
+                if bits >> (2 - column) & 1 == 0 {
+                    continue;
+                }
+                for y in 0..cell {
+                    for x in 0..cell {
+                        out.put_pixel(
+                            left + column * cell + x,
+                            cell + row * cell + y,
+                            image::Rgb([255, 255, 255]),
+                        );
+                    }
+                }
+            }
+        }
+        left += cell * 4;
+    }
+    out
+}
+
+/// A design picture as sent, with its number drawn on it. One that cannot be decoded is sent as
+/// it is: its label still names it.
+pub(super) fn numbered(picture: &str, number: usize) -> String {
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(picture) else {
+        return picture.to_string();
+    };
+    let Ok(image) = image::load_from_memory(&bytes) else {
+        return picture.to_string();
+    };
+    let stamped = DynamicImage::ImageRgb8(with_number(&image, number));
+    encode_within(&stamped, u32::MAX).unwrap_or_else(|_| picture.to_string())
 }
 
 /// The picture as a base64 JPEG no larger than the model needs.
@@ -534,6 +756,11 @@ pub fn encode(image: &DynamicImage) -> Result<String, AiError> {
 }
 
 pub fn encode_within(image: &DynamicImage, side: u32) -> Result<String, AiError> {
+    Ok(base64_of(&jpeg_within(image, side)?))
+}
+
+/// The picture as JPEG bytes, its longest side at most `side`.
+fn jpeg_within(image: &DynamicImage, side: u32) -> Result<Vec<u8>, AiError> {
     let small = if image.width() > side || image.height() > side {
         image.thumbnail(side, side).to_rgb8()
     } else {
@@ -543,7 +770,11 @@ pub fn encode_within(image: &DynamicImage, side: u32) -> Result<String, AiError>
     small
         .write_to(&mut bytes, image::ImageFormat::Jpeg)
         .map_err(|_| AiError::BadAnswer)?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(bytes.into_inner()))
+    Ok(bytes.into_inner())
+}
+
+fn base64_of(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 /// The answers of the active model.
@@ -603,6 +834,7 @@ pub async fn set_active(db: &SqlitePool, model: Option<&str>) -> AppResult<()> {
         for statement in [
             "DELETE FROM ai_pairs WHERE model <> ?",
             "DELETE FROM ai_reads WHERE model <> ?",
+            "DELETE FROM ai_profiles WHERE model <> ?",
         ] {
             sqlx::query(statement).bind(model).execute(db).await?;
         }
@@ -689,7 +921,13 @@ pub(super) async fn save_read(
     Ok(())
 }
 
+/// An artwork as sent at this size. Made once from the large copy and kept beside it, so a
+/// question does not decode and shrink every design it offers again.
 pub(super) async fn artwork_picture(cache: &Path, sha: &str, side: u32) -> Option<String> {
+    let sent = sync::sent_artwork_path(cache, sha, side);
+    if let Ok(bytes) = tokio::fs::read(&sent).await {
+        return Some(base64_of(&bytes));
+    }
     let full = sync::full_artwork_path(cache, sha);
     let path = if full.is_file() {
         full
@@ -697,7 +935,17 @@ pub(super) async fn artwork_picture(cache: &Path, sha: &str, side: u32) -> Optio
         sync::thumb_path(cache, sha)
     };
     let bytes = tokio::fs::read(path).await.ok()?;
-    encode_within(&image::load_from_memory(&bytes).ok()?, side).ok()
+    let jpeg = tokio::task::spawn_blocking(move || {
+        jpeg_within(&image::load_from_memory(&bytes).ok()?, side).ok()
+    })
+    .await
+    .ok()??;
+    // Only made from the large copy: one made from the small thumbnail would stay small.
+    if sync::full_artwork_path(cache, sha).is_file() && tokio::fs::write(&sent, &jpeg).await.is_err()
+    {
+        tracing::warn!("sent artwork not cached");
+    }
+    Some(base64_of(&jpeg))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -721,15 +969,6 @@ impl From<sqlx::Error> for IndexError {
     fn from(error: sqlx::Error) -> Self {
         IndexError::App(error.into())
     }
-}
-
-/// A media waiting to be asked about.
-struct Waiting<'a> {
-    id: String,
-    pictures: Vec<String>,
-    /// Designs it may still be matched to: not rejected for it and not answered yet.
-    open: HashSet<&'a str>,
-    wanted: Vec<&'a store::Reference>,
 }
 
 /// Splits media into questions, keeping their order: at most `limit` pictures, and
@@ -758,12 +997,9 @@ fn batches(items: &[(usize, Vec<&str>)], limit: usize) -> Vec<std::ops::Range<us
 
 struct Run<'a> {
     db: &'a SqlitePool,
-    cache: &'a Path,
     ai: &'a Vilao,
-    /// Set for automatic upload, which compares the names on the product with the artwork.
-    verify_names: bool,
     known: HashMap<String, String>,
-    /// Sure matches as (artwork, media), to offer the same design to a product that looks alike.
+    /// Sure matches as (artwork, media) saved before this run, whose readings must exist.
     sure: Vec<(String, String)>,
     answered: usize,
     failed: usize,
@@ -832,154 +1068,26 @@ impl Run<'_> {
         }
         Ok(())
     }
-
-    fn lettered(&self, wanted: &[&store::Reference]) -> bool {
-        wanted.iter().any(|r| {
-            self.known
-                .get(&art_key(&r.sha256))
-                .is_some_and(|reading| !lettering_of(reading).trim().is_empty())
-        })
-    }
-
-    /// Reads the media that need it, then asks which design each was made from.
-    async fn ask<'r>(&mut self, window: &[Waiting<'r>]) -> Result<(), IndexError> {
-        if window.is_empty() || self.unusable() {
-            return Ok(());
-        }
-        let ai = self.ai;
-        let model = ai.model.as_str();
-        // With few designs they all go into the question, so a reading is only needed to compare
-        // the lettering.
-        let unread: Vec<(String, &[String])> = window
-            .iter()
-            .filter(|w| {
-                (w.wanted.len() > SHORTLIST || (self.verify_names && self.lettered(&w.wanted)))
-                    && !self.known.contains_key(&media_key(&w.id))
-            })
-            .map(|w| (media_key(&w.id), w.pictures.as_slice()))
-            .collect();
-        self.read_all(&unread).await?;
-
-        let mut asked = Vec::new();
-        let mut needs = Vec::new();
-        for waiting in window {
-            let reading = self.known.get(&media_key(&waiting.id));
-            if waiting.wanted.len() > SHORTLIST && reading.is_none() {
-                continue;
-            }
-            let shas: Vec<&str> = shortlist(
-                &waiting.wanted,
-                &self.known,
-                &self.sure,
-                reading.map_or("", String::as_str),
-            )
-            .into_iter()
-            .filter(|sha| waiting.open.contains(sha))
-            .collect();
-            if shas.is_empty() {
-                continue;
-            }
-            needs.push((waiting.pictures.len(), shas));
-            asked.push(waiting);
-        }
-
-        let mut questions = Vec::new();
-        for range in batches(&needs, MAX_PICTURES) {
-            let (Some(media), Some(needed)) = (asked.get(range.clone()), needs.get(range)) else {
-                continue;
-            };
-            let mut offered: Vec<&str> = Vec::new();
-            let mut designs = Vec::new();
-            for sha in needed.iter().flat_map(|(_, shas)| shas) {
-                if offered.contains(sha) {
-                    continue;
-                }
-                if let Some(artwork) = artwork_picture(self.cache, sha, SIDE).await {
-                    offered.push(sha);
-                    designs.push(artwork);
-                }
-            }
-            if !designs.is_empty() {
-                questions.push((media, offered, designs));
-            }
-        }
-
-        for group in questions.chunks(PARALLEL) {
-            let answers = join_all(group.iter().map(|(media, _, designs)| async move {
-                let products: Vec<&[String]> =
-                    media.iter().map(|w| w.pictures.as_slice()).collect();
-                let started = Instant::now();
-                let picks = ai.pick(designs, &products).await;
-                (picks, started.elapsed())
-            }))
-            .await;
-            let mut fatal = None;
-            for ((media, offered, _), (picks, elapsed)) in group.iter().zip(answers) {
-                let picks = match picks {
-                    Ok(picks) => picks,
-                    Err(AiError::BadAnswer) => {
-                        self.failed += 1;
-                        continue;
-                    }
-                    Err(error) => {
-                        fatal = Some(error);
-                        continue;
-                    }
-                };
-                let elapsed = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
-                let mut tx = self.db.begin().await?;
-                for (waiting, pick) in media.iter().zip(picks) {
-                    let Some(pick) = pick else {
-                        self.failed += 1;
-                        continue;
-                    };
-                    self.answered += 1;
-                    for (position, sha) in offered.iter().enumerate() {
-                        if !waiting.open.contains(sha) {
-                            continue;
-                        }
-                        let matched = pick.choice == position + 1;
-                        if matched && pick.confidence >= AUTO_CONFIDENCE {
-                            self.sure.push(((*sha).to_string(), waiting.id.clone()));
-                        }
-                        sqlx::query(
-                            "INSERT OR REPLACE INTO ai_pairs
-                               (sha256, media_id, model, matched, confidence, reason, elapsed_ms)
-                             VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        )
-                        .bind(sha)
-                        .bind(&waiting.id)
-                        .bind(model)
-                        .bind(matched)
-                        .bind(if matched { pick.confidence } else { 0.0 })
-                        .bind(&pick.reason)
-                        .bind(elapsed)
-                        .execute(&mut *tx)
-                        .await?;
-                    }
-                }
-                tx.commit().await?;
-            }
-            if let Some(error) = fatal {
-                return Err(error.into());
-            }
-        }
-        Ok(())
-    }
 }
 
-/// The pictures of a media file as they are sent; none when it cannot be decoded. One frame stands
-/// for a video: it is enough to recognise the product and costs half.
-async fn asked_pictures(path: &Path, mime: &str) -> Result<Vec<String>, IndexError> {
-    let images = if mime.starts_with("video/") {
-        frames::video_still(path).await.map(|frame| vec![frame])
-    } else {
-        frames::media_images(path, mime).await
+/// The picture of a media file as it is sent: its saved preview, made now if missing. None when
+/// it cannot be decoded. One frame stands for a video: it is enough to recognise the product and
+/// costs half. The preview is that frame already shrunk, so asking again neither decodes the
+/// original nor runs FFmpeg.
+pub(super) async fn asked_pictures(
+    media_dir: &Path,
+    cache: &Path,
+    id: &str,
+    relative: &str,
+    mime: &str,
+) -> Vec<String> {
+    let Some(preview) = sync::ensure_media_thumb(media_dir, cache, id, relative, mime).await else {
+        return Vec::new();
     };
-    let Ok(images) = images else {
-        return Ok(Vec::new());
-    };
-    Ok(images.iter().map(encode).collect::<Result<Vec<_>, _>>()?)
+    tokio::fs::read(preview)
+        .await
+        .map(|bytes| vec![base64_of(&bytes)])
+        .unwrap_or_default()
 }
 
 /// Reads keys that have their pictures ready.
@@ -994,10 +1102,10 @@ async fn read_artworks(
     run.read_all(&items).await
 }
 
-type Done = HashSet<(String, String)>;
+pub(super) type Done = HashSet<(String, String)>;
 
 /// The designs a media may belong to, and which of them it was not asked about.
-fn designs_for<'a>(
+pub(super) fn designs_for<'a>(
     references: &'a [store::Reference],
     item: &store::MediaItem,
     done: &Done,
@@ -1018,35 +1126,22 @@ fn designs_for<'a>(
     (wanted, open)
 }
 
-/// Whether nothing is left to ask, judging by the readings there are.
-fn asked_before(
-    wanted: &[&store::Reference],
-    open: &HashSet<&str>,
-    known: &HashMap<String, String>,
-    sure: &[(String, String)],
-    id: &str,
-) -> bool {
-    let reading = known.get(&media_key(id));
-    open.is_empty()
-        || ((wanted.len() <= SHORTLIST || reading.is_some())
-            && !shortlist(wanted, known, sure, reading.map_or("", String::as_str))
-                .iter()
-                .any(|sha| open.contains(sha)))
-}
-
-/// Reads and matches what the active model has not seen yet, once enough media wait for it (see
-/// `waiting`). Every answer is saved at once, so an
-/// interrupted run continues where it stopped. Media are asked about several at a time, in the order
-/// they were sent so that an album stays together, and each gets its own answer.
+/// Describes and matches what the active model has not seen yet (see `describe`). Every answer is
+/// saved at once, so an interrupted run continues where it stopped.
 pub async fn index(
     db: &SqlitePool,
     cache: &Path,
     media_dir: &Path,
     ai: &Vilao,
     verify_names: bool,
+    step: impl Fn(&str),
     progress: impl Fn(u8),
 ) -> Result<(), IndexError> {
     let model = ai.model.as_str();
+    let replaced = super::reset::forget_replaced(db).await?;
+    if replaced > 0 {
+        tracing::info!(replaced, "answers about replaced artworks dropped");
+    }
     let references = store::references(db).await?;
     let mut media: Vec<_> = store::media_items(db)
         .await?
@@ -1070,13 +1165,11 @@ pub async fn index(
         .await?
         .into_iter()
         .collect();
-    let total = (references.len() + media.len()).max(1);
-    let mut step = 0;
+    // Nothing waits to fill a question any more; a wait left by an older version is dropped.
+    waiting::clear(db).await?;
     let mut run = Run {
         db,
-        cache,
         ai,
-        verify_names,
         known: reads(db, model).await?,
         sure: sqlx::query_as(
             "SELECT sha256, media_id FROM ai_pairs
@@ -1093,6 +1186,7 @@ pub async fn index(
     // A sure match is only assigned once both sides are read (see `identity_verified`). Such a pair
     // is not asked about again, so a reading that is gone has to be fetched here.
     if verify_names {
+        step("AI đọc chữ trên các cặp đã khớp chắc");
         let mut unread = Vec::new();
         for item in &media {
             let shas: Vec<&String> = run
@@ -1120,10 +1214,7 @@ pub async fn index(
             if run.known.contains_key(&key) {
                 continue;
             }
-            let Ok(path) = crate::storage::safe_join(media_dir, relative) else {
-                continue;
-            };
-            let pictures = asked_pictures(&path, mime).await?;
+            let pictures = asked_pictures(media_dir, cache, &item.info.id, relative, mime).await;
             if !pictures.is_empty() {
                 unread.push((key, pictures));
             }
@@ -1133,146 +1224,45 @@ pub async fn index(
         }
     }
 
-    // An unread design may turn out to be the one, so media open to it still wait.
-    let pending = media
-        .iter()
-        .filter(|item| files.contains_key(&item.info.id))
-        .filter(|item| {
-            let (wanted, open) = designs_for(&references, item, &done);
-            !asked_before(&wanted, &open, &run.known, &run.sure, &item.info.id)
-                || open
-                    .iter()
-                    .any(|sha| !run.known.contains_key(&art_key(sha)))
-        })
-        .count();
-    if !waiting::ready(db, pending).await? {
-        progress(100);
-        return Ok(());
-    }
-
-    let mut unread = Vec::new();
-    for reference in &references {
-        progress((step * 100 / total) as u8);
-        step += 1;
-        let key = art_key(&reference.sha256);
-        if run.known.contains_key(&key) {
-            continue;
-        }
-        let Some(picture) = artwork_picture(cache, &reference.sha256, SIDE).await else {
-            continue;
-        };
-        unread.push((key, vec![picture]));
-        if unread.len() == MAX_READ_PICTURES * PARALLEL {
-            read_artworks(&mut run, &unread).await?;
-            unread.clear();
-        }
-    }
-    read_artworks(&mut run, &unread).await?;
-
-    let mut window: Vec<Waiting> = Vec::new();
-    let mut held = 0;
-    for item in &media {
-        if run.unusable() {
-            break;
-        }
-        progress((step * 100 / total) as u8);
-        step += 1;
-        let id = &item.info.id;
-        let Some((relative, mime, ..)) = files.get(id) else {
-            continue;
-        };
-        let (wanted, open) = designs_for(&references, item, &done);
-        // Nothing left to ask: do not decode the file again.
-        if asked_before(&wanted, &open, &run.known, &run.sure, id) {
-            continue;
-        }
-        let Ok(path) = crate::storage::safe_join(media_dir, relative) else {
-            continue;
-        };
-        let pictures = asked_pictures(&path, mime).await?;
-        if pictures.is_empty() {
-            continue;
-        }
-        if held + pictures.len() > MAX_PICTURES * PARALLEL {
-            run.ask(&window).await?;
-            window.clear();
-            held = 0;
-        }
-        held += pictures.len();
-        window.push(Waiting {
-            id: id.clone(),
-            pictures,
-            open,
-            wanted,
-        });
-    }
-    run.ask(&window).await?;
-    progress(100);
-    // A model that never answers usefully (for example one without vision) must be reported.
-    if run.answered == 0 && run.failed > 0 {
+    // Artworks first: they do not depend on Telegram, so they are described while media are still
+    // downloading. Then each album that is fully downloaded, without waiting for others.
+    let mut tally = describe::Tally::default();
+    let mut profiles = describe::load(db, model).await?;
+    step("AI đọc artwork");
+    describe::artworks(db, cache, ai, &references, &mut profiles, &mut tally).await?;
+    if tally.unusable() {
         return Err(AiError::BadAnswer.into());
     }
-    // A run that failed keeps its wait, so the next one does not wait again.
-    waiting::clear(db).await?;
+    let (designs, described): (HashMap<_, _>, HashMap<_, _>) = profiles
+        .into_iter()
+        .partition(|(key, _)| key.starts_with(&art_key("")));
+    let albums = describe::albums(db, &media).await?;
+    let shared = describe::Shared {
+        db,
+        cache,
+        media_dir,
+        ai,
+        references: &references,
+        done: &done,
+        designs: &designs,
+        described: &described,
+    };
+    step("AI đọc ảnh/video và so với artwork");
+    describe::media(&shared, &albums, &mut tally, |p| {
+        progress(u8::try_from(p.min(100)).unwrap_or(100));
+    })
+    .await?;
+    progress(100);
+    // A model that never answers usefully (for example one without vision) must be reported.
+    if run.answered + tally.answered == 0 && run.failed + tally.failed > 0 {
+        return Err(AiError::BadAnswer.into());
+    }
     Ok(())
-}
-
-/// Whether two products were described in the same words: same lettering and nearly the same
-/// subject keywords, such as the photo and the video of one item.
-fn alike(reading: &str, other: &str) -> bool {
-    let own = shared_words(subject_of(reading), subject_of(reading)).len();
-    let shared = shared_words(subject_of(reading), subject_of(other)).len();
-    shared >= 3
-        && shared * 4 >= own * 3
-        && same_lettering(lettering_of(reading), lettering_of(other))
-}
-
-/// The artwork pictures worth showing the model: those a look-alike product was surely made from,
-/// then most shared lettering, then most shared subject keywords.
-fn shortlist<'a>(
-    references: &[&'a store::Reference],
-    known: &HashMap<String, String>,
-    sure: &[(String, String)],
-    media_reading: &str,
-) -> Vec<&'a str> {
-    let twins: HashSet<&str> = sure
-        .iter()
-        .filter(|(_, id)| {
-            known
-                .get(&media_key(id))
-                .is_some_and(|other| alike(media_reading, other))
-        })
-        .map(|(sha, _)| sha.as_str())
-        .collect();
-    let mut scored: Vec<(bool, usize, usize, &str)> = references
-        .iter()
-        .map(|r| {
-            let reading = known.get(&art_key(&r.sha256)).map_or("", String::as_str);
-            let lettering = shared_words(lettering_of(reading), lettering_of(media_reading))
-                .iter()
-                .map(|w| w.chars().count())
-                .sum();
-            let subject = shared_words(subject_of(reading), subject_of(media_reading)).len();
-            let twin = twins.contains(r.sha256.as_str());
-            (twin, lettering, subject, r.sha256.as_str())
-        })
-        .collect();
-    scored.sort_by(|a, b| (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)));
-    scored.truncate(SHORTLIST);
-    scored.into_iter().map(|(.., sha)| sha).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_video_is_offered_the_design_of_its_photo() {
-        let photo = "\n#guns, clock, firearms, circular layout";
-        assert!(alike("\n#guns, firearms, clock, circle", photo));
-        assert!(!alike("\n#rocket, clock, orbit, circle", photo));
-        assert!(!alike("MATT\n#guns, firearms, clock", photo));
-    }
 
     #[test]
     fn takes_the_json_out_of_a_wrapped_answer() {
@@ -1302,12 +1292,10 @@ mod tests {
     fn fills_questions_up_to_the_limits() {
         let same = |pictures| (pictures, vec!["a"]);
         assert_eq!(batches(&[same(12), same(8), same(1)], 20), [0..2, 2..3]);
+        // Eight designs fit in one question; a shared design is counted once.
         let many: Vec<(usize, Vec<&str>)> = vec![
-            (1, vec!["a", "b", "c", "d", "e", "f"]),
-            (
-                1,
-                vec!["a", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p"],
-            ),
+            (1, vec!["a", "b", "c", "d"]),
+            (1, vec!["a", "e", "f", "g", "h"]),
             (1, vec!["q"]),
         ];
         assert_eq!(batches(&many, 20), [0..2, 2..3]);
@@ -1324,10 +1312,62 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_design_a_reason_describes() {
+        // The answer that gave a stained-glass sun the number of a clock design.
+        let reason = "Khớp hoàn toàn với Design 5 (cùng sản phẩm với Product 3): tâm tròn";
+        assert_eq!(named_design(reason), Some(5));
+        assert_eq!(named_design("Design 11: mười tia nhọn"), Some(11));
+        assert_eq!(named_design("không có thiết kế nào"), None);
+        assert_eq!(named_design("Design khác"), None);
+    }
+
+    #[test]
+    fn prints_the_number_above_the_design() {
+        let art = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            600,
+            400,
+            image::Rgb([128, 128, 128]),
+        ));
+        let out = with_number(&art, 11);
+        let cell = 6;
+        assert_eq!((out.width(), out.height()), (600, 400 + 7 * cell));
+        // The artwork is moved below the band, not drawn over.
+        assert_eq!(out.get_pixel(0, 7 * cell)[0], 128);
+        assert_eq!(out.get_pixel(599, 399 + 7 * cell)[0], 128);
+        // "1" lights the middle column of its first row; the corner of the band stays black.
+        assert_eq!(out.get_pixel(cell + cell, cell)[0], 255);
+        assert_eq!(out.get_pixel(0, 0)[0], 0);
+        // A second digit is drawn four cells to the right.
+        assert_eq!(out.get_pixel(5 * cell + cell, cell)[0], 255);
+
+        let tiny = DynamicImage::ImageRgb8(image::RgbImage::new(10, 10));
+        assert!(with_number(&tiny, 16).width() >= 6 * 9);
+        let sent = numbered(&encode(&art).unwrap(), 3);
+        let back = image::load_from_memory(
+            &base64::engine::general_purpose::STANDARD.decode(sent).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(back.height(), 400 + 7 * cell);
+        assert_eq!(numbered("not base64!", 3), "not base64!");
+    }
+
+    #[test]
+    fn both_questions_share_the_comparison_rules() {
+        for prompt in [PICK_PROMPT, CONFIRM_PROMPT] {
+            assert!(prompt.contains("hanging chains"));
+            assert!(prompt.contains("only labels it"));
+        }
+        assert!(PICK_PROMPT.contains("\"Design N:\""));
+        assert!(CONFIRM_PROMPT.contains("\"same\": boolean"));
+        let check: Check = json_object(r#"{"same":false,"confidence":80,"reason":"khác"}"#).unwrap();
+        assert!(!check.same);
+        assert!((unit(check.confidence) - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
     fn keeps_lettering_apart_from_subject_keywords() {
         let reading = format!("Mason 2020{SUBJECT_MARK}dinosaur panels");
         assert_eq!(lettering_of(&reading), "Mason 2020");
-        assert_eq!(subject_of(&reading), "dinosaur panels");
-        assert_eq!(subject_of("Mason"), "");
+        assert_eq!(lettering_of("Mason"), "Mason");
     }
 }

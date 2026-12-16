@@ -102,12 +102,12 @@ export function WorkPanel() {
                         )
                       }
                     >
-                      {queue.paused ? "Tiếp tục" : "Tạm dừng"}
+                      {queue.paused ? "Resume" : "Pause"}
                     </Button>
                   )}
                   <Popconfirm
                     title="Hủy tác vụ này?"
-                    okText="Hủy tác vụ"
+                    okText="Cancel job"
                     cancelText="Giữ lại"
                     onConfirm={() => report(cancel.mutateAsync(job.id))}
                   >
@@ -118,7 +118,7 @@ export function WorkPanel() {
                       icon={<StopOutlined />}
                       loading={cancel.isPending}
                     >
-                      Hủy
+                      Cancel
                     </Button>
                   </Popconfirm>
                 </Flex>

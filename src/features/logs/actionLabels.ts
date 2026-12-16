@@ -27,7 +27,7 @@ const LABELS: Record<string, string> = {
   "telegram.media_retry": "Tải lại media lỗi",
   "media.imported": "Thêm ảnh từ máy",
   "media.deleted": "Xóa ảnh/video trên máy",
-  "jobs.cancelled": "Hủy job",
+  "jobs.cancelled": "Job bị cancel",
   "jobs.retried": "Thử lại job",
   "jobs.retried_failed": "Thử lại các job lỗi",
   "jobs.paused": "Tạm dừng hàng đợi",

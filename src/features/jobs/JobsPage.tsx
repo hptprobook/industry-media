@@ -58,7 +58,7 @@ export function JobsPage() {
   return (
     <Flex vertical gap={16}>
       <Typography.Title level={3} style={{ margin: 0 }}>
-        Hàng đợi
+        Queue
       </Typography.Title>
       <QueuesCard />
       <JobsCard />
@@ -114,11 +114,11 @@ function QueuesCard() {
               >
                 {q.paused
                   ? q.running > 0
-                    ? "Dừng sau lượt này"
-                    : "Tạm dừng"
+                    ? "Pause sau lượt này"
+                    : "Paused"
                   : q.running
-                    ? "Đang chạy"
-                    : "Sẵn sàng"}
+                    ? "Running"
+                    : "Ready"}
               </Tag>
             </Flex>
             <MetricGrid
@@ -151,7 +151,7 @@ function QueuesCard() {
                   )
                 }
               >
-                {q.paused ? "Tiếp tục" : "Tạm dừng"}
+                {q.paused ? "Resume" : "Pause"}
               </Button>
             </div>
           </section>
@@ -191,7 +191,7 @@ function JobsCard() {
           loading={retryFailed.isPending}
           onClick={() => report(retryFailed.mutateAsync(category))}
         >
-          Thử lại job lỗi
+          Retry job lỗi
         </Button>
       }
     >
@@ -253,7 +253,7 @@ function JobsCard() {
               render: (v: number) => dayjs(v).format("DD/MM HH:mm:ss"),
             },
             {
-              title: "Hàng đợi",
+              title: "Queue",
               dataIndex: "category",
               render: (c: JobCategory) => CATEGORY_LABELS[c],
             },
@@ -312,18 +312,18 @@ function JobsCard() {
                       icon={<RedoOutlined />}
                       onClick={() => report(retry.mutateAsync(j.id))}
                     >
-                      Thử lại
+                      Retry
                     </Button>
                   )}
                   {canCancel(j) && (
                     <Popconfirm
                       title="Hủy job này?"
-                      okText="Hủy job"
+                      okText="Cancel job"
                       cancelText="Giữ lại"
                       onConfirm={() => report(cancel.mutateAsync(j.id))}
                     >
                       <Button size="small" danger icon={<StopOutlined />}>
-                        Hủy
+                        Cancel
                       </Button>
                     </Popconfirm>
                   )}

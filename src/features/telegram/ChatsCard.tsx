@@ -39,7 +39,7 @@ export function ChatsCard() {
       content:
         "Ứng dụng sẽ tải ảnh/video/tài liệu mới của chat này về máy. Chỉ bật khi bạn có quyền sử dụng media trong chat.",
       okText: "Tôi có quyền, bật theo dõi",
-      cancelText: "Hủy",
+      cancelText: "Cancel",
       onOk: apply,
     });
   };
@@ -108,7 +108,7 @@ export function ChatsCard() {
                 value={c.workflow ?? "media"}
                 style={{ width: 160 }}
                 disabled={!c.monitored || workflow.isPending}
-                options={[{ value: "media", label: "Media / artwork" }, { value: "packaging", label: "Ảnh đóng gói" }]}
+                options={[{ value: "media", label: "Media / artwork" }, { value: "packaging", label: "Packing" }]}
                 onChange={(value: "media" | "packaging") => workflow.mutateAsync({ chatId: c.chatId, workflow: value }).catch(fail)}
               />,
             },
@@ -121,7 +121,7 @@ export function ChatsCard() {
                   disabled={!c.monitored}
                   onClick={() => setHistoryOf(c)}
                 >
-                  Đồng bộ
+                  Sync
                 </Button>
               ),
             },
@@ -131,8 +131,8 @@ export function ChatsCard() {
       <Modal
         title={`Đồng bộ lịch sử: ${historyOf?.title ?? ""}`}
         open={historyOf !== null}
-        okText="Đồng bộ"
-        cancelText="Hủy"
+        okText="Sync"
+        cancelText="Cancel"
         confirmLoading={syncHistory.isPending}
         onCancel={() => setHistoryOf(null)}
         onOk={() =>

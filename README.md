@@ -43,7 +43,11 @@ tên cách điệu không được đoán thành tên quen thuộc. Thay đổi 
 không tự sửa kết quả đọc đã lưu.
 
 1. Trang **Cài đặt**: nhập địa chỉ server Industry và đăng nhập; bật **AI so ảnh (ViLao)** (mục bên dưới). Video cần FFmpeg (bộ cài Windows đã kèm sẵn; gói `.deb` cho Ubuntu tự cài kèm qua `apt`; macOS và bản Linux khác phải tự cài).
-2. Trang **So artwork**: bấm *Lấy đơn và so ảnh*. App tải artwork, thu nhỏ ảnh, chụp 1 khung hình mỗi video rồi hỏi AI.
+2. Trang **So artwork**: bấm *Lấy đơn và so ảnh*. App tải artwork, thu nhỏ ảnh, chụp 1 khung hình mỗi video rồi hỏi AI theo thứ tự:
+   - Mô tả artwork, 10 ảnh mỗi lần, chạy song song với tải ảnh Telegram.
+   - Mô tả từng album ngay khi album tải đủ, không chờ gom.
+   - So các mô tả (JSON) để chọn tối đa 3 artwork cho mỗi file, rồi cho AI xem hình artwork cạnh file để xác nhận. Chỉ kết quả đã xác nhận bằng hình mới được gán.
+   - Đổi model hoặc prompt thì mô tả lại từ đầu (có tính phí).
 3. Đơn có ứng viên được đưa lên trước; có thể bấm *Apply* hoặc *Khớp hết*. Nhãn *Cần kiểm tra chữ* là gợi ý app không đủ chắc để tự upload. Khi đã đọc được chữ hai phía và mọi artwork đều mâu thuẫn với sản phẩm, app loại gợi ý đó và chặn Apply/Khớp hết từ màn hình cũ. File đã chọn vẫn hiển thị để bỏ chọn, nhưng không tự upload khi không khớp chữ.
 4. Có thể lấy một đơn ở trạng thái bất kỳ bằng ô *Lấy một đơn theo mã*.
 
@@ -62,8 +66,6 @@ Mặc định tắt; tắt thì không có gợi ý nào và không bật đư�
 Ảnh/video được hỏi gộp theo thứ tự gửi (album đi cùng nhau), tối đa 30 ảnh sản phẩm và 16 artwork một lần gọi (đọc chữ cũng gộp tới 30 ảnh), chạy tối đa 3 lần gọi cùng lúc, AI trả lời riêng cho từng file. Mỗi file chỉ lấy 6 artwork có chữ hoặc chủ đề gần nhất; artwork nằm ngoài nhóm đó có thể không được xét. Để đỡ tốn lượt gọi, AI chỉ được hỏi khi đủ 30 ảnh/video đang chờ, hoặc đã chờ 5 phút, hoặc khi bấm **Hỏi AI ngay**; artwork mới cũng chưa được đọc trong lúc chờ. Mã đơn trên ảnh đóng gói chỉ do AI đọc (30 ảnh một lần gọi; ảnh không có câu trả lời được hỏi lại riêng; nhãn có thể có tên/địa chỉ khách). Chưa bật AI thì ảnh chờ quét, vẫn gõ mã tay được.
 
 **Lưu ý:** ảnh sản phẩm và artwork, gồm cả tên khách in trên đó, được gửi ra ngoài qua ViLao, và mỗi lần gọi model đều tính tiền (kể cả nút Thử model).
-
-Trang **Thử so ảnh AI** cho tải vài artwork và ảnh/video sản phẩm từ máy để thử model mà không cần đơn thật; video được cắt khung miễn phí, các file được gộp tối đa 30 ảnh một lần gọi.
 
 ## Ảnh & video
 

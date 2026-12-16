@@ -21,7 +21,7 @@ import { QueryError } from "../../components/QueryError";
 import { StatusTag } from "../../components/StatusTag";
 import { useNavigate } from "../../app/navigation";
 import { formatBytes } from "../../utils/format";
-import { WorkPanel } from "../jobs/WorkPanel";
+import { ActivityLanes } from "../activity/ActivityLanes";
 import { actionLabel } from "../logs/actionLabels";
 import { describeSession } from "../industry/sessionView";
 import { describeTelegram } from "../telegram/telegramView";
@@ -39,14 +39,14 @@ export function DashboardPage() {
       <div className="page-heading">
         <div>
           <span className="eyebrow">TRUNG TÂM VẬN HÀNH</span>
-          <Typography.Title level={3}>Tổng quan</Typography.Title>
+          <Typography.Title level={3}>Dashboard</Typography.Title>
         </div>
         <Flex gap={8}>
           <Button
             icon={<ReloadOutlined />}
             onClick={() => void qc.invalidateQueries()}
           >
-            Làm mới
+            Refresh
           </Button>
           <Button
             type="primary"
@@ -67,7 +67,7 @@ export function DashboardPage() {
             value: counts?.orders ?? "—",
             tone: "accent",
           },
-          { label: "Ảnh & video", value: counts?.mediaTotal ?? "—" },
+          { label: "Library", value: counts?.mediaTotal ?? "—" },
           {
             label: "Media đã chọn",
             value: counts?.confirmed ?? "—",
@@ -82,15 +82,15 @@ export function DashboardPage() {
       />
       <div className="dashboard-grid">
         <Card
-          title="Tiến độ công việc"
+          title="App đang làm gì"
           className="dashboard-work"
           extra={
             <Button type="link" onClick={() => navigate("jobs")}>
-              Hàng đợi <ArrowRightOutlined />
+              Queue <ArrowRightOutlined />
             </Button>
           }
         >
-          <WorkPanel />
+          <ActivityLanes />
         </Card>
         <div className="dashboard-side">
           <ConnectionsCard />
@@ -188,11 +188,16 @@ function ResourcesCard() {
                 value:
                   data.processCpuPercent === null
                     ? "—"
-                    : `${data.processCpuPercent.toFixed(0)}%`,
+                    : `${data.processCpuPercent.toFixed(1)}%`,
+                detail:
+                  data.processCpuCores === null
+                    ? `trên ${data.cpuCount} lõi`
+                    : `${data.processCpuCores.toFixed(1)} / ${data.cpuCount} lõi · TB 15 giây`,
               },
               {
                 label: "RAM ứng dụng",
                 value: formatBytes(data.processMemoryBytes),
+                detail: "gồm cả giao diện và ffmpeg",
               },
             ]}
           />
@@ -223,7 +228,7 @@ function ActivityCard() {
       className="dashboard-activity"
       extra={
         <Button type="link" onClick={() => navigate("logs")}>
-          Nhật ký <ArrowRightOutlined />
+          Log <ArrowRightOutlined />
         </Button>
       }
     >

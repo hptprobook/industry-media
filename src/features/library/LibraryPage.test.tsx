@@ -56,7 +56,7 @@ describe("LibraryPage", () => {
     const dialog = await screen.findByRole("dialog");
     expect(mocks.libraryDelete).not.toHaveBeenCalled();
 
-    await userEvent.click(within(dialog).getByRole("button", { name: "Xoá" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(mocks.libraryDelete).toHaveBeenCalledWith(["a", "bb", "ccc"]));
     expect(await screen.findByRole("button", { name: /Xoá đã chọn \(0\)/ })).toBeTruthy();
   });

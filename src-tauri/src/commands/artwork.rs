@@ -166,7 +166,10 @@ pub struct Photo {
 #[serde(rename_all = "camelCase")]
 pub struct ArtworkOrderMatch {
     pub order: OrderRef,
+    /// Small pictures for the list; the full one is read with `artwork_full` when opened.
     pub artwork: Vec<String>,
+    /// The key of each picture in `artwork`, for `artwork_full`.
+    pub artwork_keys: Vec<String>,
     /// Words the AI read in the artwork.
     pub words: Vec<String>,
     pub photos: Vec<Photo>,
@@ -178,6 +181,22 @@ pub struct ArtworkOrderMatch {
 pub struct ArtworkOrderPage {
     pub items: Vec<ArtworkOrderMatch>,
     pub total: i64,
+    /// Orders with at least one media to show. They come first, so later pages have none.
+    pub suggested: i64,
+}
+
+/// The full-size artwork picture of a key from `ArtworkOrderMatch::artwork_keys`.
+#[tauri::command]
+pub async fn artwork_full(state: State<'_, AppState>, key: String) -> AppResult<Option<String>> {
+    // The key names a file in the cache: only a SHA-256 in hex is accepted.
+    if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(AppError::Validation("Mã artwork không hợp lệ".into()));
+    }
+    let cache = &state.paths.artwork_cache_dir;
+    Ok(match data_url(sync::full_artwork_path(cache, &key)).await {
+        Some(full) => Some(full),
+        None => data_url(sync::thumb_path(cache, &key)).await,
+    })
 }
 
 pub(super) async fn data_url(path: PathBuf) -> Option<String> {
@@ -205,6 +224,8 @@ pub async fn artwork_orders(
         .iter()
         .map(|order| (order, matching.display_candidates(order)))
         .collect();
+    let suggested = i64::try_from(matches.iter().filter(|(_, ranked)| !ranked.is_empty()).count())
+        .unwrap_or(i64::MAX);
     let page = service::matched_first(
         matches,
         |(_, ranked)| ranked.is_empty(),
@@ -233,13 +254,19 @@ pub async fn artwork_orders(
                 near_miss: matching.near_miss(&order.order.sub_barcode, &info.id),
             });
         }
+        // The list shows the 480 px copy: a page of 2000 px pictures is megabytes to decode on
+        // every refresh. The full picture is sent only when someone opens it.
         let mut thumbs = Vec::new();
+        let mut keys = Vec::new();
         for sha in order.hashes() {
-            let full = data_url(sync::full_artwork_path(cache, sha)).await;
-            thumbs.extend(match full {
-                Some(full) => Some(full),
-                None => data_url(sync::thumb_path(cache, sha)).await,
-            });
+            let small = match data_url(sync::thumb_path(cache, sha)).await {
+                Some(small) => Some(small),
+                None => data_url(sync::full_artwork_path(cache, sha)).await,
+            };
+            if let Some(small) = small {
+                thumbs.push(small);
+                keys.push(sha.to_owned());
+            }
         }
         let rejected = matching
             .media
@@ -251,10 +278,11 @@ pub async fn artwork_orders(
             words: order.searched().concat(),
             order: order.order.clone(),
             artwork: thumbs,
+            artwork_keys: keys,
             photos,
         });
     }
-    Ok(ArtworkOrderPage { items, total })
+    Ok(ArtworkOrderPage { items, total, suggested })
 }
 
 #[derive(Debug, Deserialize)]
@@ -311,6 +339,22 @@ pub async fn artwork_reject(state: State<'_, AppState>, input: RejectInput) -> A
         return Err(AppError::Validation("Đơn không còn trong danh sách".into()));
     }
     store::reject(&state.db, &input.media_id, &input.sub_barcode).await
+}
+
+/// "Cancel hết": every suggestion of the order the user has not chosen is wrong.
+#[tauri::command]
+pub async fn artwork_reject_all(
+    state: State<'_, AppState>,
+    sub_barcode: String,
+    media_ids: Vec<String>,
+) -> AppResult<()> {
+    if media_ids.is_empty() || media_ids.len() > 500 {
+        return Err(AppError::Validation("Không có gợi ý nào để bỏ".into()));
+    }
+    if !store::order_exists(&state.db, &sub_barcode).await? {
+        return Err(AppError::Validation("Đơn không còn trong danh sách".into()));
+    }
+    store::reject_many(&state.db, &media_ids, &sub_barcode).await
 }
 
 #[tauri::command]

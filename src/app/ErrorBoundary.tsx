@@ -31,7 +31,7 @@ export class ErrorBoundary extends Component<Props, State> {
         subTitle={<Typography.Text code>{error.message}</Typography.Text>}
         extra={
           <Button type="primary" onClick={() => window.location.reload()}>
-            Tải lại
+            Reload
           </Button>
         }
       />

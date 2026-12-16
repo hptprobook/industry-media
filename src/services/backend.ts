@@ -13,7 +13,6 @@ import type {
   PackagingStep,
   PackagingManualResult,
   AppConfig,
-  AiPicks,
   AiTest,
   UploadApproval,
   UploadDryRun,
@@ -116,9 +115,12 @@ export const backend = {
   artworkAskAiNow: () => call<null>("artwork_ask_ai_now"),
   artworkAddOrder: (code: string) => call<number>("artwork_add_order", { code }),
   artworkRemoveOrder: (code: string) => call<null>("artwork_remove_order", { code }),
+  artworkFull: (key: string) => call<string | null>("artwork_full", { key }),
   artworkOrders: (limit: number, offset: number) => call<ArtworkOrderPage>("artwork_orders", { limit, offset }),
   artworkConfirm: (input: ArtworkConfirmInput) => call<null>("artwork_confirm", { input }),
   artworkReject: (input: ArtworkRejectInput) => call<null>("artwork_reject", { input }),
+  artworkRejectAll: (subBarcode: string, mediaIds: string[]) =>
+    call<null>("artwork_reject_all", { subBarcode, mediaIds }),
   artworkRestoreRejected: (subBarcode: string) => call<null>("artwork_restore_rejected", { subBarcode }),
   artworkConfirmAll: (input: ArtworkConfirmAllInput) => call<null>("artwork_confirm_all", { input }),
   supplementCheck: (input: SupplementInput) => call<SupplementPlan>("supplement_check", { input }),
@@ -144,10 +146,7 @@ export const backend = {
   aiListModels: () => call<string[]>("ai_list_models"),
   aiTest: (model: string) => call<AiTest>("ai_test", { model }),
   /** One paid call: which of the designs each product (its pictures) was made from. */
-  aiPickDesign: (model: string, designs: string[], products: string[][]) =>
-    call<AiPicks>("ai_pick_design", { model, designs, products }),
   /** The video goes as the raw request body; the frames come back as base64 JPEG. Free. */
-  aiVideoFrames: (video: ArrayBuffer) => call<string[]>("ai_video_frames", video),
   listAuditEvents: (limit = 50, offset = 0) => call<AuditEvent[]>("list_audit_events", { limit, offset }),
   checkSecureStorage: () => call<SecureStorageCheck>("check_secure_storage"),
   industryTestConnection: () => call<ConnectionTest>("industry_test_connection"),

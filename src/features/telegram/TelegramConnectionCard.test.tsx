@@ -101,12 +101,12 @@ describe("TelegramConnectionCard", () => {
     await waitFor(() => expect(mocks.telegramRequestCode).toHaveBeenCalledWith("+84901234567"));
 
     await user.type(await screen.findByPlaceholderText("Mã xác nhận"), "12345");
-    await user.click(screen.getByRole("button", { name: /Xác nhận/ }));
+    await user.click(screen.getByRole("button", { name: /Confirm/ }));
     await waitFor(() => expect(mocks.telegramSubmitCode).toHaveBeenCalledWith("12345"));
 
     expect(await screen.findByText("Gợi ý: thú cưng")).toBeTruthy();
     await user.type(screen.getByPlaceholderText("Mật khẩu 2FA"), "hunter2");
-    await user.click(screen.getByRole("button", { name: /Đăng nhập/ }));
+    await user.click(screen.getByRole("button", { name: /Login/ }));
     await waitFor(() => expect(mocks.telegramSubmitPassword).toHaveBeenCalledWith("hunter2"));
 
     expect(await screen.findByText("Đã đăng nhập: Media Bot")).toBeTruthy();
@@ -137,6 +137,6 @@ describe("TelegramConnectionCard", () => {
     renderCard();
     await user.click(await screen.findByRole("button", { name: /Thử kết nối lại/ }));
     expect(await screen.findByText("Đã đăng nhập: A")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Đăng xuất/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Logout/ })).toBeTruthy();
   });
 });

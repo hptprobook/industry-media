@@ -137,8 +137,33 @@ cũ; app xoá `evidence/recognition/` khi khởi động. Quyết định cũ: [
 Recognition is done by the ViLao vision model only ([ADR 0019](adr/0019-vilao-vision-model.md)).
 
 - `sync.rs`: refreshes the pending queue, downloads artwork, makes thumbnails and video frames, then asks the model.
-- `waiting.rs`: holds media back until there is enough for one question.
+- `describe.rs` (2026-12-16): describe first, then match. Artworks are described ten to a question
+  (number printed on each picture, echoed back as `band`, a mismatch is asked again), alongside the
+  Telegram downloads. An album is described in one question once all its files are downloaded; nothing
+  waits for other albums. Descriptions are JSON in one schema (`Profile`: product type, shape, layout,
+  exact lettering, counts, motifs, colours, summary), saved per model and prompt `VERSION` in
+  `ai_profiles` (migration 29), lettering copied to `ai_reads`. Matching compares descriptions only
+  (text, at most 40 designs per question, sha prefixes as ids) for at most 3 candidates per file; a
+  candidate is taken only when the model, shown that design beside the file, confirms it, and the
+  confidence saved is that check's. Designs compared but not confirmed are saved as not matching.
+  Version 2: each description has a product line (`category`: CLOCK, COLUMNS, TABLE DECORS, GLASS,
+  FIRE ROASTED, BOOKEND, WIND CHIME, STAKE, SIGN, OTHER). An artwork takes it from the first words of
+  its order's SKU (`category_of_sku`), a file from the model. Text matching compares a file with
+  designs of its own line first and with the others only when no candidate is confirmed. The picture
+  check is told what to ignore for the line (`hint`: clock hands, column panels laid flat, glass
+  colour codes, torch colours, chime bells, stakes, bases), and production hardware never counts as a
+  difference. A design confirmed for one file of an album is tried first for its other files.
+  Training notes list the candidates refused by the picture check first and include the JSON.
+  Version 3 adds the lines WIND SPINNER, TROPHY, EMBLEM, LIGHT SIGN (neon, custom logo light box) and
+  DISPENSER; lines with few orders stay OTHER. A sheet showing several copies with different names
+  matches a product that agrees with any one copy. A Telegram photo the model marks PACKAGING (box,
+  shipping label, packing slip, wrapped product) is deleted from the app like a library delete
+  (`library::delete_packaging`, error code `MEDIA_PACKAGING`, audited as `media.deleted`); a video
+  marked so is only left out of matching.
+- `waiting.rs`: no longer gates matching; the stored wait is cleared at each run.
 - `ai.rs`: the questions, and the cache of readings and verdicts per model (`ai_reads`, `ai_pairs`).
+  `pick` (review of leftovers, AI trial page) numbers each design on its picture, offers at most 8,
+  and checks every pick with the design alone.
 - `matching.rs`: the model's matches and the user's confirmations, ranked by the confidence it reported.
   `identity_verified` is the gate for automatic upload: a match of at least 0.9 and, for artwork with
   distinctive lettering, the same lettering read on the product (`personalization.rs`).

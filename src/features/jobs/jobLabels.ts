@@ -8,7 +8,7 @@ export const CATEGORY_LABELS: Record<JobCategory, string> = {
   artwork_index: "Media",
   image_processing: "Xử lý ảnh",
   video_processing: "Xử lý video",
-  upload: "Ảnh đóng gói",
+  upload: "Upload",
   cleanup: "Dọn dẹp",
 };
 

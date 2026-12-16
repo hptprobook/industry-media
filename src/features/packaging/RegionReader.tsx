@@ -105,7 +105,7 @@ export function RegionReader({ mediaId, onRead, onReadAndUpload, onClose }: {
   };
   return <Modal open title="Khoanh mã đơn" width="90vw" style={{ top: 24 }} onCancel={onClose}
     footer={<Flex gap={8} justify="end">
-      <Button type={onReadAndUpload ? "default" : "primary"} disabled={!quad} loading={read.isPending} onClick={() => scan(onRead)}>Quét (Enter)</Button>
+      <Button type={onReadAndUpload ? "default" : "primary"} disabled={!quad} loading={read.isPending} onClick={() => scan(onRead)}>Scan (Enter)</Button>
       {onReadAndUpload && <Button type="primary" icon={<UploadOutlined />} disabled={!quad || read.isPending} onClick={() => scan(onReadAndUpload)}>Quét &amp; Upload</Button>}
     </Flex>}>
     <Flex vertical gap={8}>

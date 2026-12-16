@@ -37,7 +37,7 @@ export function PackagingPage() {
     && !queue.some((q) => q.mediaId === photo.mediaId));
   return <Flex vertical gap={16}>
     <Flex align="center" justify="space-between" gap={12} wrap>
-      <Typography.Title level={3} style={{ margin: 0 }}>Ảnh đóng gói</Typography.Title>
+      <Typography.Title level={3} style={{ margin: 0 }}>Packing</Typography.Title>
       <Button icon={<SettingOutlined />} type={monitor.data && groups === 0 ? "primary" : "default"} onClick={() => navigate("telegram")}>Chọn group</Button>
     </Flex>
     {config.data && !config.data.aiEnabled && <Alert type="warning" showIcon
@@ -65,7 +65,7 @@ export function PackagingPage() {
     {scan.error && <QueryError error={scan.error} title="Không xếp được lượt quét" />}
     {queue.length > 0 && <ManualQueue items={queue} />}
     {sliding && <PackagingSlides items={uploadable} onClose={() => setSliding(false)} />}
-    {photos.length > 0 && <MediaGallery title="Ảnh đóng gói" items={photos.map(({ photo }) => photo)}>
+    {photos.length > 0 && <MediaGallery title="Packing" items={photos.map(({ photo }) => photo)}>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 12, alignItems: "start" }}>
       {photos.map(({ album, photo }) => <PhotoCard key={photo.mediaId} album={album} photo={photo}
         queued={queue.find((q) => q.mediaId === photo.mediaId)} onChanged={() => setPage(1)} />)}
@@ -91,7 +91,7 @@ function Controls({ overview, uploading, ready, busy, rescanning, onStep, onUplo
         onToggle={(running) => onStep("download", running)} />
       <Step title="2. Quét mã" action="quét mã" running={scanning} disabled={busy} waiting={`Chờ quét: ${counts.toScan} ảnh`}
         onToggle={(running) => onStep("scan", running)}
-        extra={<Button size="small" type="link" style={{ padding: 0 }} icon={<ReloadOutlined />} loading={rescanning} disabled={status.running} onClick={onRescan}>Quét lại</Button>}>
+        extra={<Button size="small" type="link" style={{ padding: 0 }} icon={<ReloadOutlined />} loading={rescanning} disabled={status.running} onClick={onRescan}>Rescan</Button>}>
         {status.total > 0 && <ProgressRow label="Quét mã" done={status.scanned} total={status.total} running={status.running && scanning} />}
       </Step>
       <Step title="3. Upload" action="upload" running={uploading} disabled={busy || (!uploading && !ready)} waiting={`Chờ upload: ${counts.toUpload} ảnh`}
@@ -154,7 +154,7 @@ function QueuedPhoto({ item, disabled, onCancel }: { item: PackagingQueued; disa
     <Typography.Text code>{item.orderCode}</Typography.Text>
     <Tag color={item.sending ? "processing" : "default"}>{item.sending ? "Đang gửi" : "Đang chờ"}</Tag>
     <Button danger style={{ marginLeft: "auto" }} aria-label={`Huỷ upload ảnh đơn ${item.orderCode}`}
-      disabled={disabled || item.sending} onClick={onCancel}>Huỷ</Button>
+      disabled={disabled || item.sending} onClick={onCancel}>Cancel</Button>
   </Flex>;
 }
 
@@ -175,7 +175,7 @@ function PhotoCard({ album, photo, queued, onChanged }: { album: PackagingAlbum;
   const received = new Date(album.messageDate).toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   return <Card size="small">
     <Flex vertical gap={8}>
-      <MediaPreview mediaId={photo.mediaId} mimeType={photo.mimeType} picture={picture} label="Ảnh đóng gói" width="100%" height={320} fit="contain" />
+      <MediaPreview mediaId={photo.mediaId} mimeType={photo.mimeType} picture={picture} label="Packing" width="100%" height={320} fit="contain" />
       <Typography.Text type="secondary" ellipsis style={{ fontSize: 12 }}>{album.chatTitle} · {received}</Typography.Text>
       {!album.monitored && <Tag>Group đã dừng theo dõi</Tag>}
       {photo.downloadStatus !== "completed" && <Tag>Đang chờ tải ảnh</Tag>}

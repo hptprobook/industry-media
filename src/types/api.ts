@@ -39,25 +39,6 @@ export interface ReviewSummary {
   items: { mediaId: string; name: string; matched: boolean; details: string[] }[];
 }
 
-export interface AiCost {
-  inputTokens: number;
-  outputTokens: number;
-  elapsedMs: number;
-}
-
-export interface AiPick {
-  /** 1-based position of the matching design; 0 when none fits. */
-  choice: number;
-  confidence: number;
-  reason: string;
-}
-
-export interface AiPicks {
-  /** One per product, in order; `null` when the model gave no usable answer for it. */
-  picks: (AiPick | null)[];
-  cost: AiCost;
-}
-
 export interface AiTest {
   text: string;
   elapsedMs: number;
@@ -106,7 +87,10 @@ export interface SystemInfo {
   totalMemoryBytes: number;
   usedMemoryBytes: number;
   processMemoryBytes: number | null;
+  /** Share of the whole machine (0-100), app and child processes, averaged. */
   processCpuPercent: number | null;
+  /** Busy cores of the app and child processes. */
+  processCpuCores: number | null;
   dataDisk: DiskInfo | null;
   uptimeSeconds: number;
 }
@@ -424,6 +408,8 @@ export interface Job {
   maxAttempts: number;
   timeoutSeconds: number;
   progress: number;
+  /** What a running job is doing now, in words; the progress is for this step. */
+  step?: string | null;
   /** Unix milliseconds. */
   scheduledAt: number;
   lastError: string | null;
@@ -518,7 +504,10 @@ export interface ArtworkPhoto {
 
 export interface ArtworkOrderMatch {
   order: ArtworkOrder;
+  /** Small pictures for the list; open the full one with `artworkFull`. */
   artwork: string[];
+  /** The key of each picture in `artwork`. */
+  artworkKeys?: string[];
   /** Words read in the artwork. Empty when the artwork has no lettering the AI read. */
   words: string[];
   photos: ArtworkPhoto[];
@@ -534,6 +523,8 @@ export interface ArtworkRejectInput {
 export interface ArtworkOrderPage {
   items: ArtworkOrderMatch[];
   total: number;
+  /** Orders with media to show; they come first. */
+  suggested?: number;
 }
 
 export interface ArtworkConfirmAllInput {

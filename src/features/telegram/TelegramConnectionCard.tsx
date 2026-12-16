@@ -274,7 +274,7 @@ export function TelegramConnectionCard() {
               htmlType="submit"
               loading={submitCode.isPending}
             >
-              Xác nhận
+              Confirm
             </Button>
           </Form>
         )}
@@ -303,7 +303,7 @@ export function TelegramConnectionCard() {
               htmlType="submit"
               loading={submitPassword.isPending}
             >
-              Đăng nhập
+              Login
             </Button>
           </Form>
         )}
@@ -334,8 +334,8 @@ export function TelegramConnectionCard() {
             <Popconfirm
               title="Đăng xuất Telegram?"
               description="Phiên trên máy này sẽ bị xóa và thu hồi trên Telegram."
-              okText="Đăng xuất"
-              cancelText="Hủy"
+              okText="Logout"
+              cancelText="Cancel"
               onConfirm={() =>
                 logout.mutate(undefined, {
                   onSuccess: ok("Đã đăng xuất Telegram"),
@@ -348,7 +348,7 @@ export function TelegramConnectionCard() {
                 loading={logout.isPending}
                 disabled={busy && !logout.isPending}
               >
-                Đăng xuất
+                Logout
               </Button>
             </Popconfirm>
           )}
@@ -357,8 +357,8 @@ export function TelegramConnectionCard() {
             state !== "authorized" && (
               <Popconfirm
                 title="Xóa API ID / API hash?"
-                okText="Xóa"
-                cancelText="Hủy"
+                okText="Delete"
+                cancelText="Cancel"
                 onConfirm={() =>
                   clear.mutate(undefined, {
                     onSuccess: ok("Đã xóa API Telegram"),

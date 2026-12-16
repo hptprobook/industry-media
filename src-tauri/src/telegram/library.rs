@@ -16,6 +16,8 @@ use crate::storage::safe_join;
 /// `error_code` of a media row the user deleted (`download_status` is `skipped`).
 pub const DELETED: &str = "MEDIA_DELETED";
 pub const UPLOADED: &str = "MEDIA_UPLOADED";
+/// Removed by the artwork scan as a photo of packaging, not of the product.
+pub const PACKAGING: &str = "MEDIA_PACKAGING";
 
 /// What the library shows. `kind` is `all`, `image` or `video`.
 const SHOWN: &str = "m.download_status = 'completed' AND m.local_file_path IS NOT NULL
@@ -130,6 +132,14 @@ pub(crate) async fn delete_uploaded(
     ids: &[String],
 ) -> AppResult<Deleted> {
     delete_marked(db, dirs, ids, UPLOADED).await
+}
+
+pub(crate) async fn delete_packaging(
+    db: &SqlitePool,
+    dirs: &Dirs<'_>,
+    ids: &[String],
+) -> AppResult<Deleted> {
+    delete_marked(db, dirs, ids, PACKAGING).await
 }
 
 async fn delete_marked(

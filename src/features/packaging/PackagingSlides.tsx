@@ -43,7 +43,7 @@ export function PackagingSlides({ items, onClose }: { items: Item[]; onClose: ()
       </Flex>
       {current ? <Slide key={id(current)} item={current} zoom={zoom} onUploaded={() => { setUploaded(uploaded + 1); done(); }} onIgnored={done}
         onBack={passed.length ? back : undefined} onSkip={skip} />
-        : <Empty description="Đã xử lý hết ảnh trong danh sách"><Button type="primary" onClick={onClose}>Đóng</Button></Empty>}
+        : <Empty description="Đã xử lý hết ảnh trong danh sách"><Button type="primary" onClick={onClose}>Close</Button></Empty>}
     </Flex>
   </Modal>;
 }
@@ -75,7 +75,7 @@ function Slide({ item: { album, photo }, zoom, onUploaded, onIgnored, onBack, on
       <Typography.Text type="secondary">{album.chatTitle}</Typography.Text>
       <Typography.Text>Kéo khung quanh mã rồi nhấn <Typography.Text keyboard>Enter</Typography.Text> để quét và upload.</Typography.Text>
       <Button type="primary" block icon={<UploadOutlined />} disabled={!quad || busy} onClick={() => scan(true)}>Quét &amp; Upload</Button>
-      <Button block disabled={!quad || busy} onClick={() => scan(false)}>Chỉ quét</Button>
+      <Button block disabled={!quad || busy} onClick={() => scan(false)}>Scan only</Button>
       <Input aria-label="Mã đơn đang xử lý" placeholder="Mã đơn" value={code} allowClear disabled={busy}
         onChange={(e) => setCode(e.target.value)} onPressEnter={submit} />
       <Button block icon={<UploadOutlined />} disabled={busy || !code.trim()} onClick={submit}>Upload mã này</Button>

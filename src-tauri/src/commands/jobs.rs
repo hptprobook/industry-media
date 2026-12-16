@@ -81,6 +81,15 @@ pub async fn jobs_list(state: State<'_, AppState>, query: ListJobsInput) -> AppR
         query.offset,
     )
     .await?;
+    let items = items
+        .into_iter()
+        .map(|mut job| {
+            if job.state == "running" {
+                job.step = crate::jobs::engine::step_of(&job.id);
+            }
+            job
+        })
+        .collect();
     Ok(JobPage { items, total })
 }
 

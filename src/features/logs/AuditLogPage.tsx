@@ -63,13 +63,13 @@ export function AuditLogPage() {
         />
         <Flex justify="flex-end" gap={8} style={{ marginTop: 12 }}>
           <Button disabled={page === 0} onClick={() => setPage((p) => p - 1)}>
-            Trang trước
+            Prev
           </Button>
           <Button
             disabled={rows.length < PAGE_SIZE}
             onClick={() => setPage((p) => p + 1)}
           >
-            Trang sau
+            Next
           </Button>
         </Flex>
       </Card>

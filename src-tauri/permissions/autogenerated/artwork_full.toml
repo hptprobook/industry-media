@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artwork-full"
+description = "Enables the artwork_full command without any pre-configured scope."
+commands.allow = ["artwork_full"]
+
+[[permission]]
+identifier = "deny-artwork-full"
+description = "Denies the artwork_full command without any pre-configured scope."
+commands.deny = ["artwork_full"]

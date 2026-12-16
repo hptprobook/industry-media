@@ -65,11 +65,13 @@ export function SettingsPage() {
     });
 
   return (
-    <Flex vertical gap={16} style={{ maxWidth: 760 }}>
+    <Flex vertical gap={20} className="settings-page">
       <Typography.Title level={3} style={{ margin: 0 }}>
-        Cài đặt
+        Settings
       </Typography.Title>
       <DesktopSettingsCard />
+      {data && <AiSettingsCard config={data} />}
+      {data && <IndustryConnectionCard baseUrl={data.industryBaseUrl} />}
       {error && <QueryError error={error} title="Không đọc được cấu hình" />}
       {isLoading && <Skeleton active />}
       {data && (
@@ -78,8 +80,9 @@ export function SettingsPage() {
           layout="vertical"
           onFinish={onFinish}
           initialValues={toForm(data)}
+          className="settings-form"
         >
-          <Card title="Industry" style={{ marginBottom: 16 }}>
+          <Card title="Industry">
             <Form.Item
               name="industryBaseUrl"
               label="Địa chỉ Industry"
@@ -99,7 +102,7 @@ export function SettingsPage() {
             </Form.Item>
           </Card>
 
-          <Card title="An toàn upload" style={{ marginBottom: 16 }}>
+          <Card title="An toàn upload">
             <Form.Item
               name="dryRun"
               label="Chế độ dry-run (không upload thật)"
@@ -109,7 +112,7 @@ export function SettingsPage() {
             </Form.Item>
           </Card>
 
-          <Card title="Tài nguyên & lưu trữ" style={{ marginBottom: 16 }}>
+          <Card title="Tài nguyên & lưu trữ">
             <Flex gap={16} wrap>
               <Form.Item
                 name="videoConcurrency"
@@ -150,18 +153,16 @@ export function SettingsPage() {
             </Flex>
           </Card>
 
-          <Flex gap={8}>
+          <Flex gap={8} className="settings-actions">
             <Button type="primary" htmlType="submit" loading={update.isPending}>
-              Lưu cấu hình
+              Save
             </Button>
             <Button onClick={() => form.setFieldsValue(toForm(data))}>
-              Hoàn tác
+              Undo
             </Button>
           </Flex>
         </Form>
       )}
-      {data && <AiSettingsCard config={data} />}
-      {data && <IndustryConnectionCard baseUrl={data.industryBaseUrl} />}
     </Flex>
   );
 }

@@ -73,7 +73,7 @@ describe("IndustryConnectionCard", () => {
     );
     const pw = screen.getByPlaceholderText("Mật khẩu");
     await user.type(pw, "s3cret");
-    await user.click(screen.getByRole("button", { name: /Đăng nhập/ }));
+    await user.click(screen.getByRole("button", { name: /Login/ }));
     await waitFor(() =>
       expect(mocks.industryLogin).toHaveBeenCalledWith({
         email: "media@example.test",
@@ -103,7 +103,7 @@ describe("IndustryConnectionCard", () => {
       "media@example.test",
     );
     await user.type(screen.getByPlaceholderText("Mật khẩu"), "bad");
-    await user.click(screen.getByRole("button", { name: /Đăng nhập/ }));
+    await user.click(screen.getByRole("button", { name: /Login/ }));
     expect(
       await screen.findByText("Industry từ chối dữ liệu: Sai mật khẩu"),
     ).toBeTruthy();
@@ -122,10 +122,10 @@ describe("IndustryConnectionCard", () => {
     const user = userEvent.setup({ delay: null });
     renderCard();
     await user.click(
-      await screen.findByRole("button", { name: /Kiểm tra kết nối/ }),
+      await screen.findByRole("button", { name: /Test connection/ }),
     );
     expect(await screen.findByText("Kết nối Industry OK (42 ms)")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: /Đăng xuất/ }));
+    await user.click(screen.getByRole("button", { name: /Logout/ }));
     expect(await screen.findByText("Chưa đăng nhập")).toBeTruthy();
     expect(mocks.industryLogout).toHaveBeenCalledTimes(1);
   });

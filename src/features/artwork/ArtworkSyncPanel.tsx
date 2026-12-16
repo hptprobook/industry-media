@@ -1,17 +1,18 @@
 import { useEffect, useState } from "react";
-import { App, Button, Card, Flex, Input, Skeleton, Tag, Switch, Tooltip, Typography } from "antd";
+import { App, Button, Card, Dropdown, Flex, Input, Skeleton, Tag, Switch, Typography } from "antd";
 import {
   SyncOutlined,
   CaretRightOutlined,
   PauseOutlined,
   DeleteOutlined,
   ReloadOutlined,
+  MoreOutlined,
 } from "@ant-design/icons";
-import dayjs from "dayjs";
 import { useQueryClient } from "@tanstack/react-query";
 import { MetricGrid } from "../../components/MetricGrid";
 import { Notify } from "../../components/Notify";
 import { ProgressPanel } from "../../components/ProgressPanel";
+import { ActivityLanes } from "../activity/ActivityLanes";
 import { QueryError } from "../../components/QueryError";
 import {
   useArtworkAddOrder,
@@ -56,8 +57,8 @@ export function ArtworkSyncPanel() {
       title: "Dọn rác?",
       content:
         "Xoá câu trả lời AI của model cũ, của ảnh không còn, và ảnh tạm thừa. Đơn, file đã chọn và file đã upload giữ nguyên. Nếu đang quét, việc dọn chờ quét xong.",
-      okText: "Dọn",
-      cancelText: "Huỷ",
+      okText: "Clean up",
+      cancelText: "Cancel",
       onOk: () =>
         clean.mutate(undefined, {
           onSuccess: (r) =>
@@ -70,8 +71,8 @@ export function ArtworkSyncPanel() {
       title: "Quét lại toàn bộ artwork?",
       content:
         "Tải lại artwork, đọc lại và so lại mọi file chưa có đơn. Tốn request AI như quét lần đầu. Nếu đang quét, việc này chờ quét xong.",
-      okText: "Quét lại",
-      cancelText: "Huỷ",
+      okText: "Rescan",
+      cancelText: "Cancel",
       onOk: () =>
         rescan.mutate(undefined, {
           onSuccess: () => void message.success("Đã xếp lượt quét lại artwork", 8),
@@ -83,18 +84,40 @@ export function ArtworkSyncPanel() {
   );
   const c = data?.counts;
   const paused = !!queue?.paused && queue.running === 0;
+  const more = {
+    items: [
+      { key: "rescan", icon: <ReloadOutlined />, label: "Rescan artwork", onClick: confirmRescan },
+      { key: "clean", icon: <DeleteOutlined />, label: "Clean up", onClick: confirmClean },
+    ],
+  };
   return (
-    <Card className="artwork-overview">
-      <div className="artwork-toolbar">
-        <Flex gap={8} align="center" wrap>
+    <Card className="artwork-overview media-control">
+      <div className="media-control-bar">
+        <Flex gap={10} align="center" wrap className="media-control-main">
           <Button
             type="primary"
             icon={<SyncOutlined />}
             loading={sync.isPending || (data?.syncing ?? false)}
             onClick={() => sync.mutate()}
           >
-            Lấy đơn và so ảnh
+            Fetch & match
           </Button>
+          <Input.Search
+            className="media-code-search"
+            aria-label="Mã đơn"
+            placeholder="Thêm đơn theo mã"
+            enterButton="Fetch"
+            value={code}
+            loading={add.isPending}
+            onChange={(e) => setCode(e.target.value)}
+            onSearch={(value) =>
+              value.trim() &&
+              !add.isPending &&
+              add.mutate(value.trim(), { onSuccess: () => setCode("") })
+            }
+          />
+        </Flex>
+        <Flex gap={10} align="center" wrap>
           <div className={`artwork-auto-toggle${automatic ? " is-enabled" : ""}`}>
             <label htmlFor="media-auto-upload">
               Tự động upload{config.data && !config.data.aiEnabled && " (cần bật AI)"}
@@ -114,12 +137,6 @@ export function ArtworkSyncPanel() {
               })}
             />
           </div>
-          <Button icon={<ReloadOutlined />} loading={rescan.isPending} onClick={confirmRescan}>
-            Quét lại artwork
-          </Button>
-          <Button icon={<DeleteOutlined />} loading={clean.isPending} onClick={confirmClean}>
-            Dọn rác
-          </Button>
           {data?.syncing && queue && (
             <Button
               icon={queue.paused ? <CaretRightOutlined /> : <PauseOutlined />}
@@ -131,72 +148,23 @@ export function ArtworkSyncPanel() {
                 })
               }
             >
-              {queue.paused ? "Tiếp tục" : "Tạm dừng"}
+              {queue.paused ? "Resume" : "Pause"}
             </Button>
           )}
-          <Tag
-            color={
-              queue?.paused
-                ? "warning"
-                : data?.syncing
-                  ? "processing"
-                  : "success"
-            }
-          >
-            {queue?.paused
-              ? queue.running > 0
-                ? "Dừng sau lượt này"
-                : "Tạm dừng"
-              : data?.syncing
-                ? "Đang đồng bộ"
-                : "Sẵn sàng"}
-          </Tag>
-        </Flex>
-        <Input.Search
-          aria-label="Mã đơn"
-          placeholder="Tìm theo mã đơn"
-          enterButton="Lấy đơn"
-          value={code}
-          loading={add.isPending}
-          onChange={(e) => setCode(e.target.value)}
-          onSearch={(value) =>
-            value.trim() &&
-            !add.isPending &&
-            add.mutate(value.trim(), { onSuccess: () => setCode("") })
-          }
-        />
-      </div>
-      {automation?.phase && (
-        <Flex className="artwork-automation-status" gap={6} align="center" wrap>
-          <Tooltip title={automation.message}>
-            <Tag color={automation.phase === "error" ? "error" : automatic ? "processing" : "default"}>
-              {({ waiting: "Chờ tải", scanning: "Đang quét", assigning: "Đang gán",
-                uploading: "Đang upload", done: "Xong đợt", error: "Có lỗi", stopped: "Đã dừng",
-              } as Record<string, string>)[automation.phase] ?? "Chờ bắt đầu"}
+          {queue?.paused && (
+            <Tag color="warning">
+              {queue.running > 0 ? "Pause sau lượt này" : "Paused"}
             </Tag>
-          </Tooltip>
-          <Tag>Đơn {automation.finishedOrders}/{automation.plannedOrders}</Tag>
-          <Tag>{automation.uploadedFiles} file đã upload</Tag>
-          {automation.currentOrder && <Tag color="processing">{automation.currentOrder}</Tag>}
-          {automation.failedOrders > 0 && <Tag color="error">{automation.failedOrders} đơn cần xem</Tag>}
-          {automation.unmatchedFiles > 0 && <Tag>{automation.unmatchedFiles} file chưa khớp</Tag>}
-          {automation.ambiguousFiles > 0 && <Tag color="warning">{automation.ambiguousFiles} file nhiều đơn</Tag>}
-          {automation.phase === "error" && automation.message && <Typography.Text type="danger">{automation.message}</Typography.Text>}
+          )}
+          <Dropdown menu={more} trigger={["click"]}>
+            <Button icon={<MoreOutlined />} loading={rescan.isPending || clean.isPending}>
+              Tools
+            </Button>
+          </Dropdown>
         </Flex>
-      )}
+      </div>
       {config.error && <QueryError error={config.error} title="Không đọc được cấu hình tự động" />}
       {updateConfig.error && <QueryError error={updateConfig.error} title="Không đổi được chế độ tự động" />}
-      {waiting && !data?.syncing && (
-        <Flex className="artwork-automation-status" gap={8} align="center" wrap>
-          <Typography.Text>
-            {waiting.pictures} ảnh đang chờ gom cho AI (đủ 30 ảnh hoặc sau 5 phút sẽ hỏi)
-          </Typography.Text>
-          <Button size="small" loading={askNow.isPending} onClick={() => askNow.mutate()}>
-            Hỏi AI ngay
-          </Button>
-        </Flex>
-      )}
-      {askNow.error && <QueryError error={askNow.error} title="Không hỏi được AI" />}
       {isLoading && <Skeleton active paragraph={{ rows: 1 }} title={false} />}
       {error && (
         <QueryError error={error} title="Không đọc được số liệu artwork" />
@@ -211,6 +179,7 @@ export function ArtworkSyncPanel() {
           title="Không đổi được trạng thái hàng đợi"
         />
       )}
+      {askNow.error && <QueryError error={askNow.error} title="Không hỏi được AI" />}
       {add.isSuccess && (
         <Notify
           type="success"
@@ -219,23 +188,23 @@ export function ArtworkSyncPanel() {
         />
       )}
       {data && c && (
-        <>
-          <MetricGrid
-            compact
-            items={[
-              {
-                label: "Đơn chờ Media",
-                value: c.orders,
-                detail: c.ordersWithoutArtwork
-                  ? `${c.ordersWithoutArtwork} chưa có artwork`
-                  : undefined,
-                tone: "accent",
-              },
-              { label: "Artwork sẵn sàng", value: c.picturesReady },
-              { label: "Media đã chọn", value: c.confirmed, tone: "success" },
-            ]}
-          />
-          <div className="scan-progress-grid">
+        <div className="media-control-body">
+          <div className="media-stats">
+            <MetricGrid
+              compact
+              items={[
+                {
+                  label: "Đơn chờ Media",
+                  value: c.orders,
+                  detail: c.ordersWithoutArtwork
+                    ? `${c.ordersWithoutArtwork} chưa có artwork`
+                    : undefined,
+                  tone: "accent",
+                },
+                { label: "Artwork sẵn sàng", value: c.picturesReady },
+                { label: "Media đã chọn", value: c.confirmed, tone: "success" },
+              ]}
+            />
             <ProgressPanel
               title="AI so ảnh"
               done={c.mediaReady}
@@ -243,15 +212,22 @@ export function ArtworkSyncPanel() {
               active={data.syncing && c.mediaReady < c.mediaTotal}
               paused={paused}
             />
+            {waiting && !data.syncing && (
+              <Flex className="media-waiting" gap={8} align="center" justify="space-between" wrap>
+                <Typography.Text>
+                  {waiting.pictures} ảnh đang chờ gom cho AI (đủ 30 ảnh hoặc sau 5 phút sẽ hỏi)
+                </Typography.Text>
+                <Button size="small" loading={askNow.isPending} onClick={() => askNow.mutate()}>
+                  Ask AI now
+                </Button>
+              </Flex>
+            )}
           </div>
-          <div className="resource-footer">
-            Cập nhật{" "}
-            <time>
-              {c.lastSyncedAt
-                ? dayjs(c.lastSyncedAt).format("DD/MM HH:mm")
-                : "—"}
-            </time>
-          </div>
+          <ActivityLanes only={["media", "upload"]} />
+        </div>
+      )}
+      {data && c && (
+        <>
           {!data.ffmpegFound && (
             <Notify
               type="warning"

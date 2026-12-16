@@ -10,7 +10,8 @@ use sqlx::SqlitePool;
 use crate::artwork::sync;
 use crate::core::{AppError, AppResult};
 
-/// Verdicts written for one file: the matches first, then the surest rejections.
+/// Verdicts written for one file: the matches first, then the candidates refused by the picture
+/// check, then the rest.
 const MAX_VERDICTS: i64 = 8;
 
 pub struct Places<'a> {
@@ -105,7 +106,8 @@ pub async fn add(
              JOIN artwork_refs r ON r.url = f.url
              WHERE p.media_id = ?1 AND p.model = ?2 AND (?3 IS NULL OR r.sub_barcode = ?3)
              GROUP BY r.sub_barcode, p.sha256
-             ORDER BY p.matched DESC, p.confidence DESC LIMIT ?4",
+             ORDER BY p.matched DESC, (p.reason LIKE '%ác nhận hình%') DESC, p.confidence DESC
+             LIMIT ?4",
         )
         .bind(id)
         .bind(model.as_deref())
@@ -156,6 +158,15 @@ async fn reading(
             .await?;
     if let Some(text) = text {
         let _ = writeln!(entry, "  - AI đọc: {}", text.replace('\n', " | "));
+    }
+    let profile: Option<String> =
+        sqlx::query_scalar("SELECT profile FROM ai_profiles WHERE key = ? AND model = ?")
+            .bind(key)
+            .bind(model)
+            .fetch_optional(db)
+            .await?;
+    if let Some(profile) = profile {
+        let _ = writeln!(entry, "  - Mô tả AI (JSON): `{profile}`");
     }
     Ok(())
 }

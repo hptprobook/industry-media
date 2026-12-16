@@ -1,10 +1,9 @@
 import { lazy, Suspense, useState } from "react";
-import { Badge, Button, Drawer, Layout, Menu, Skeleton, Tooltip } from "antd";
+import { Button, Divider, Drawer, Layout, Menu, Skeleton, Tooltip } from "antd";
 import {
   AppstoreOutlined,
   InboxOutlined,
   DashboardOutlined,
-  ExperimentOutlined,
   FileSearchOutlined,
   FolderOpenOutlined,
   MenuFoldOutlined,
@@ -15,16 +14,12 @@ import {
   SettingOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
-import { useJobsOverview } from "../hooks/queries";
+import { ActivityLanes, LaneDot, useActivity } from "../features/activity/ActivityLanes";
+import { headline } from "../features/activity/activity";
 import { WorkPanel } from "../features/jobs/WorkPanel";
 import { NavigationContext, PAGE_LABELS, type PageKey } from "./navigation";
 
 const PAGES = {
-  aiTrial: lazy(() =>
-    import("../features/aiTrial/AiTrialPage").then((m) => ({
-      default: m.AiTrialPage,
-    })),
-  ),
   packaging: lazy(() => import("../features/packaging/PackagingPage").then((m) => ({ default: m.PackagingPage }))),
   dashboard: lazy(() =>
     import("../features/dashboard/DashboardPage").then((m) => ({
@@ -75,9 +70,9 @@ export function App() {
   const [page, setPage] = useState<PageKey>("dashboard");
   const [collapsed, setCollapsed] = useState(false);
   const [workOpen, setWorkOpen] = useState(false);
-  const queues = useJobsOverview().data ?? [];
-  const running = queues.reduce((sum, q) => sum + q.running, 0);
-  const pending = queues.reduce((sum, q) => sum + q.pending, 0);
+  const lanes = useActivity();
+  const now = headline(lanes);
+  const busy = lanes.filter((l) => l.state === "running").length;
   const Page = PAGES[page];
   return (
     <NavigationContext.Provider value={setPage}>
@@ -102,7 +97,7 @@ export function App() {
             )}
           </div>
           <Menu
-            theme="dark"
+            theme="light"
             mode="inline"
             selectedKeys={[page]}
             onClick={({ key }) => setPage(key as PageKey)}
@@ -130,7 +125,6 @@ export function App() {
                 type: "group",
                 label: collapsed ? "" : "HỆ THỐNG",
                 children: [
-                  item("aiTrial", <ExperimentOutlined />),
                   item("settings", <SettingOutlined />),
                   item("logs", <FileSearchOutlined />),
                 ],
@@ -160,17 +154,23 @@ export function App() {
                 <strong>{PAGE_LABELS[page]}</strong>
               </span>
             </div>
-            <Button
-              className="activity-button"
-              icon={<ThunderboltOutlined />}
+            <button
+              type="button"
+              className="activity-ticker"
+              title="Xem app đang làm gì"
               onClick={() => setWorkOpen(true)}
             >
-              <Badge status={running ? "processing" : "default"} />
-              <span>{running ? `${running} đang chạy` : "Tác vụ"}</span>
-              {pending > 0 && (
-                <span className="activity-count">{pending} chờ</span>
+              <LaneDot state={now?.state ?? "idle"} />
+              <span className="ticker-text">
+                <strong>{now ? now.title : "Đang nghỉ"}</strong>
+                <span>{now ? now.headline : "Không có việc nào đang chạy"}</span>
+              </span>
+              {now?.percent !== undefined && (
+                <span className="ticker-percent">{now.percent}%</span>
               )}
-            </Button>
+              {busy > 1 && <span className="activity-count">+{busy - 1} việc</span>}
+              <ThunderboltOutlined />
+            </button>
           </header>
           <Layout.Content className="app-content" key={page}>
             <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}>
@@ -180,12 +180,14 @@ export function App() {
         </Layout>
       </Layout>
       <Drawer
-        title="Tác vụ đang xử lý"
+        title="App đang làm gì"
         open={workOpen}
         onClose={() => setWorkOpen(false)}
         size={500}
         destroyOnHidden
       >
+        <ActivityLanes onOpen={() => setWorkOpen(false)} />
+        <Divider titlePlacement="start" plain>Tác vụ trong hàng đợi</Divider>
         <WorkPanel />
         <Button
           block

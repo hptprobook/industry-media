@@ -80,7 +80,7 @@ describe("SettingsPage", () => {
     );
     await user.click(input);
     await user.paste("http://insecure.example.com");
-    await user.click(screen.getByRole("button", { name: /Lưu cấu hình/ }));
+    await user.click(screen.getByRole("button", { name: /Save/ }));
     expect(
       await screen.findByText("Industry URL phải dùng HTTPS"),
     ).toBeTruthy();
@@ -88,7 +88,7 @@ describe("SettingsPage", () => {
 
     await user.clear(input);
     await user.paste("https://industry.example.com/api/v1");
-    await user.click(screen.getByRole("button", { name: /Lưu cấu hình/ }));
+    await user.click(screen.getByRole("button", { name: /Save/ }));
     await waitFor(() => expect(mocks.updateConfig).toHaveBeenCalledTimes(1));
     expect(mocks.updateConfig.mock.calls[0]?.[0]).toMatchObject({
       industryBaseUrl: "https://industry.example.com/api/v1",

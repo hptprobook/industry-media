@@ -258,7 +258,7 @@ function UploadQueuePanel({
         <Flex gap={4}>
           {jobs.length > left && (
             <Button type="link" size="small" onClick={onClear}>
-              Xoá đã xong
+              Clear done
             </Button>
           )}
           <Button type="link" size="small" onClick={() => setFolded(!folded)}>
@@ -280,12 +280,12 @@ function UploadQueuePanel({
             <Flex gap={4}>
               {CANCELLABLE.includes(job.state) && (
                 <Button size="small" danger onClick={() => onCancel(job)}>
-                  Hủy
+                  Cancel
                 </Button>
               )}
               {!ACTIVE.includes(job.state) && job.state !== "done" && (
                 <Button size="small" onClick={() => onView(job)}>
-                  Xem
+                  View
                 </Button>
               )}
             </Flex>

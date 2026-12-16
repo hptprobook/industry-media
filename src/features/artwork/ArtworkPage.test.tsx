@@ -133,7 +133,7 @@ describe("ArtworkPage", () => {
         similarity: 0.84,
       }),
     );
-    await userEvent.click(screen.getByRole("button", { name: "Bỏ chọn" }));
+    await userEvent.click(screen.getByRole("button", { name: "Unselect" }));
     await waitFor(() =>
       expect(mocks.artworkConfirm).toHaveBeenLastCalledWith({ mediaId: "m1" }),
     );
@@ -195,7 +195,7 @@ describe("ArtworkPage", () => {
         subBarcode: "SB-1",
       }),
     );
-    const undo = screen.getByRole("button", { name: "Hoàn tác" });
+    const undo = screen.getByRole("button", { name: "Undo" });
     await waitFor(() => expect(undo.hasAttribute("disabled")).toBe(false));
     await userEvent.click(undo);
     await waitFor(() =>
@@ -215,7 +215,7 @@ describe("ArtworkPage", () => {
       </AppProviders>,
     );
     await userEvent.click(
-      await screen.findByRole("button", { name: "Khớp hết (1)" }),
+      await screen.findByRole("button", { name: "Match all (1)" }),
     );
     await waitFor(() =>
       expect(mocks.artworkConfirmAll).toHaveBeenCalledWith({
@@ -291,7 +291,7 @@ describe("ArtworkPage", () => {
         similarity: 0.84,
       }),
     );
-    expect(screen.getByRole("button", { name: "Bỏ chọn" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Unselect" })).toBeTruthy();
   });
 
   it("shows text and appearance matches while image analysis is still running", async () => {
@@ -438,7 +438,7 @@ describe("ArtworkPage", () => {
     );
 
     await user.click(
-      await screen.findByRole("button", { name: "Thêm hết vào đơn" }),
+      await screen.findByRole("button", { name: "Add all" }),
     );
     expect(mocks.albumAssign).toHaveBeenCalledWith("SB-1", ["m3"]);
 
@@ -558,7 +558,7 @@ describe("ArtworkPage", () => {
     expect(await screen.findByText("Dừng sau lượt này")).toBeTruthy();
     const progress = screen.getByRole("region", { name: "AI so ảnh" });
     expect(within(progress).getByText("Đang chạy")).toBeTruthy();
-    expect(within(progress).queryByText("Tạm dừng")).toBeNull();
+    expect(within(progress).queryByText("Paused")).toBeNull();
   });
   it("includes files flagged for review in Khớp hết", async () => {
     const list=await mocks.artworkOrders();
@@ -569,7 +569,7 @@ describe("ArtworkPage", () => {
     render(<AppProviders client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><ArtworkPage /></AppProviders>);
     expect(await screen.findByText("Cần kiểm tra chữ")).toBeTruthy();
     expect(screen.getAllByRole("button",{name:"Apply"})).toHaveLength(2);
-    await userEvent.click(screen.getByRole("button",{name:"Khớp hết (2)"}));
+    await userEvent.click(screen.getByRole("button",{name:"Match all (2)"}));
     await waitFor(()=>expect(mocks.artworkConfirmAll).toHaveBeenCalledWith({subBarcode:"SB-1",picks:[{mediaId:"safe",rank:1,similarity:0.84},{mediaId:"review",rank:2,similarity:0.84}]}));
   });
 
@@ -578,7 +578,7 @@ describe("ArtworkPage", () => {
     mocks.artworkOrders.mockResolvedValue({...list,items:[{...list.items[0],words:["NIGHTOWL"],photos:[1,2,3].map((rank)=>({...photo(`review-${rank}`,rank,false),needsReview:true}))}]});
     render(<AppProviders client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><ArtworkPage /></AppProviders>);
     expect(await screen.findAllByText("Cần kiểm tra chữ")).toHaveLength(3);
-    expect(screen.getByRole("button",{name:"Khớp hết (3)"})).toHaveProperty("disabled",false);
+    expect(screen.getByRole("button",{name:"Match all (3)"})).toHaveProperty("disabled",false);
     expect(mocks.artworkConfirmAll).not.toHaveBeenCalled();
     expect(mocks.artworkConfirm).not.toHaveBeenCalled();
     expect(screen.getAllByRole("button",{name:"Apply"})).toHaveLength(3);

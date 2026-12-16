@@ -66,16 +66,16 @@ describe("WorkPanel", () => {
     const running = await screen.findByRole("region", {
       name: "Đối chiếu ảnh",
     });
-    await user.click(within(running).getByRole("button", { name: /Tạm dừng/ }));
+    await user.click(within(running).getByRole("button", { name: /Pause/ }));
     await waitFor(() =>
       expect(mocks.jobsSetPaused.mock.calls[0]?.[0]).toEqual({
         category: "artwork_index",
         paused: true,
       }),
     );
-    await user.click(within(running).getByRole("button", { name: /Hủy/ }));
+    await user.click(within(running).getByRole("button", { name: /Cancel/ }));
     expect(mocks.jobsCancel).not.toHaveBeenCalled();
-    await user.click(await screen.findByRole("button", { name: "Hủy tác vụ" }));
+    await user.click(await screen.findByRole("button", { name: "Cancel job" }));
     await waitFor(() =>
       expect(mocks.jobsCancel.mock.calls[0]?.[0]).toBe("running"),
     );

@@ -6,7 +6,6 @@ import {
   Button,
   Collapse,
   Tooltip,
-  Card,
   Checkbox,
   Empty,
   Flex,
@@ -16,7 +15,7 @@ import {
   Tag,
   Typography,
 } from "antd";
-import { DeleteOutlined, UploadOutlined } from "@ant-design/icons";
+import { CheckCircleFilled, DeleteOutlined, UploadOutlined } from "@ant-design/icons";
 import { useUploadQueue } from "../upload/UploadQueue";
 import { toBackendError } from "../../services/backend";
 import dayjs from "dayjs";
@@ -40,7 +39,7 @@ import type {
 } from "../../types/api";
 
 const PAGE_SIZE = 10;
-const SIZE = 240;
+const SIZE = 280;
 
 export function AlbumsPage() {
   const [page, setPage] = useState(1);
@@ -53,12 +52,13 @@ export function AlbumsPage() {
   };
   return (
     <Flex ref={top} vertical gap={16}>
-      <Flex justify="space-between" align="center" wrap gap={8}>
-        <Typography.Title level={3} style={{ margin: 0 }}>
-          Album
-        </Typography.Title>
+      <div className="page-heading">
+        <div>
+          <span className="eyebrow">ẢNH/VIDEO TỪ TELEGRAM, GOM THEO TIN NHẮN</span>
+          <Typography.Title level={3}>Album</Typography.Title>
+        </div>
         <ReviewButton />
-      </Flex>
+      </div>
 
       {albums.error && (
         <QueryError
@@ -126,8 +126,8 @@ function ReviewButton() {
     modal.confirm({
       title: "Rà soát file còn sót?",
       content: `Model ${model} so lại mọi file chưa gán với toàn bộ artwork đang chờ (model khác model so ảnh thì đọc lại cả chữ trên artwork và file). Có tính phí, có thể mất vài phút. File khớp chắc chắn được xử lý như lần so thường (kể cả tự động upload nếu đang bật). Đổi model trong Cài đặt.`,
-      okText: "Rà soát",
-      cancelText: "Huỷ",
+      okText: "Review",
+      cancelText: "Cancel",
       onOk: () =>
         review.mutate(undefined, {
           onSuccess: (r) =>
@@ -141,7 +141,7 @@ function ReviewButton() {
     });
   return (
     <Button loading={review.isPending} onClick={start}>
-      Rà soát file còn sót
+      Review leftovers
     </Button>
   );
 }
@@ -229,7 +229,7 @@ function AlbumCard({
     modal.confirm({
       title: `Xoá ${ids.length} file khỏi máy này?`,
       content: "File và kết quả gán local sẽ bị xoá hẳn, không tải lại. Media trên Industry và tin nhắn Telegram vẫn giữ nguyên.",
-      okText: "Xoá file", cancelText: "Huỷ", okButtonProps: { danger: true },
+      okText: "Delete file", cancelText: "Cancel", okButtonProps: { danger: true },
       onOk: async () => {
         const result = await remove.mutateAsync(ids);
         if (!result.failed) setSelected((current) => current.filter((id) => !ids.includes(id)));
@@ -250,43 +250,48 @@ function AlbumCard({
       ]);
   }
 
+  const orderOptions = orders.map((o) => ({
+    value: o.subBarcode,
+    code: o.pwOrderId ?? "",
+    label: (
+      <Flex gap={8} align="center">
+        {o.picture && (
+          <img src={o.picture} alt="" width={40} height={40} style={{ objectFit: "contain" }} />
+        )}
+        {o.pwOrderId ?? "không mã"}
+      </Flex>
+    ),
+  }));
   return (
     <MediaGallery title={`Album ${album.chatTitle}`} items={album.files.map((file, index) => ({ ...file, label: `File ${index + 1}` }))}>
-    <Card
-      size="small"
-      title={
-        <Flex gap={8} align="center" wrap>
-          <Typography.Text>
-            {dayjs(album.messageDate).format("DD/MM HH:mm")} · {album.chatTitle}
-          </Typography.Text>
+    <section className="album-card" aria-label={`Album ${dayjs(album.messageDate).format("DD/MM HH:mm")}`}>
+      <header className="album-head">
+        <Flex gap={10} align="center" wrap>
+          <strong className="album-time">{dayjs(album.messageDate).format("DD/MM HH:mm")}</strong>
+          <Typography.Text type="secondary">{album.chatTitle}</Typography.Text>
           <Tag>{album.files.length} file</Tag>
           <Status album={album} />
         </Flex>
-      }
-    >
-      <Flex vertical gap={12}>
-        {remove.error && <QueryError error={remove.error} title="Không xoá được file" />}
-        {assign.error && (
-          <QueryError error={assign.error} title="Không lưu được" />
+        {album.caption && (
+          <Typography.Paragraph type="secondary" ellipsis={{ rows: 1, tooltip: album.caption }} className="album-caption">
+            Tin nhắn: {album.caption}
+          </Typography.Paragraph>
         )}
-        {album.files.length === 0 && (
-          <Typography.Text type="secondary">
-            Chưa có file nào tải xong.
-          </Typography.Text>
-        )}
-        {album.files.length > 0 && (
-          <Flex gap={8} align="center" wrap>
+      </header>
+      {remove.error && <QueryError error={remove.error} title="Không xoá được file" />}
+      {assign.error && <QueryError error={assign.error} title="Không lưu được" />}
+      {album.files.length === 0 && (
+        <Typography.Text type="secondary">Chưa có file nào tải xong.</Typography.Text>
+      )}
+      {album.files.length > 0 && (
+        <div className={`album-bar${picked.length > 0 ? " has-pick" : ""}`}>
+          <Flex gap={10} align="center" wrap>
             <Checkbox
               disabled={busy}
+              title="Tích ô dưới mỗi ảnh để chọn từng file"
               checked={picked.length === album.files.length}
-              indeterminate={
-                picked.length > 0 && picked.length < album.files.length
-              }
-              onChange={(e) =>
-                setSelected(
-                  e.target.checked ? album.files.map((f) => f.mediaId) : [],
-                )
-              }
+              indeterminate={picked.length > 0 && picked.length < album.files.length}
+              onChange={(e) => setSelected(e.target.checked ? album.files.map((f) => f.mediaId) : [])}
             >
               Chọn hết ({picked.length}/{album.files.length})
             </Checkbox>
@@ -295,93 +300,73 @@ function AlbumCard({
               disabled={busy}
               allowClear
               placeholder="Chọn đơn theo mã"
-              style={{ width: 260 }}
+              style={{ width: 220 }}
               showSearch={{ optionFilterProp: "code" }}
               value={order}
               onChange={setOrder}
               listItemHeight={56}
-              options={orders.map((o) => ({
-                value: o.subBarcode,
-                code: o.pwOrderId ?? "",
-                label: (
-                  <Flex gap={8} align="center">
-                    {o.picture && (
-                      <img
-                        src={o.picture}
-                        alt=""
-                        width={40}
-                        height={40}
-                        style={{ objectFit: "contain" }}
-                      />
-                    )}
-                    {o.pwOrderId ?? "không mã"}
-                  </Flex>
-                ),
-              }))}
+              options={orderOptions}
             />
             <Button
               disabled={busy || !order || picked.length === 0 || hasSupplement}
               loading={assign.isPending}
               onClick={() => save(order, mediaIds)}
             >
-              Gán đơn
+              Assign
             </Button>
+            <Tooltip title={uploadProblem ?? `Upload ${picked.length} file cho ${uploadCode}`}>
+              <span><Button type="primary" icon={<UploadOutlined />} disabled={busy || !!uploadProblem}
+                loading={assign.isPending} onClick={() => void send()}>
+                {order ? "Assign & upload" : "Upload"} ({picked.length})
+              </Button></span>
+            </Tooltip>
+          </Flex>
+          <Flex gap={8} align="center" wrap>
             <Button
               disabled={busy || hasSupplement || !picked.some((f) => f.assigned)}
               onClick={() => save(undefined, mediaIds)}
             >
               Bỏ gán
             </Button>
-            <Tooltip title={uploadProblem ?? `Upload ${picked.length} file cho ${uploadCode}`}>
-              <span><Button type="primary" icon={<UploadOutlined />} disabled={busy || !!uploadProblem}
-                loading={assign.isPending} onClick={() => void send()}>
-                {order ? "Gán & upload" : "Upload"} ({picked.length})
-              </Button></span>
-            </Tooltip>
             <Tooltip title={hasSupplement ? "File đang bổ sung cần hoàn tất đồng bộ trước khi xoá" : "Xoá các file đang chọn khỏi máy"}>
               <span><Button danger icon={<DeleteOutlined />} disabled={busy || picked.length === 0 || hasSupplement}
                 loading={remove.isPending} onClick={confirmDelete}>Xoá ({picked.length})</Button></span>
             </Tooltip>
           </Flex>
-        )}
-        {proposed.size > 0 && (
-          <Flex gap={8} wrap>
-            {[...proposed].map(([subBarcode, ids]) => (
-              <Button
-                key={subBarcode}
-                size="small"
-                disabled={busy}
-                onClick={() => save(subBarcode, ids)}
-              >
-                Gán {ids.length} file gợi ý cho {codeOf(subBarcode)}
-              </Button>
-            ))}
-          </Flex>
-        )}
-        <Collapse size="small" items={[{ key: "supplement", label: "Bổ sung ảnh/video vào đơn đã upload",
-          children: <SupplementUpload albumKey={album.key} mediaIds={mediaIds}
-            disabled={assign.isPending || remove.isPending || queued} compact onBusyChange={setSupplementBusy} /> }]} />
-        <Flex gap={12} wrap>
-          {album.files.map((file, i) => (
-            <FileTile
-              key={file.mediaId}
-              file={file}
-              number={i + 1}
-              checked={selected.includes(file.mediaId)}
-              disabled={busy}
-              codeOf={codeOf}
-              onCheck={(on) =>
-                setSelected((now) =>
-                  on
-                    ? [...now, file.mediaId]
-                    : now.filter((id) => id !== file.mediaId),
-                )
-              }
-            />
+        </div>
+      )}
+      {proposed.size > 0 && (
+        <div className="album-proposed">
+          <Typography.Text strong>AI đã khớp chắc</Typography.Text>
+          {[...proposed].map(([subBarcode, ids]) => (
+            <Button key={subBarcode} size="small" disabled={busy} onClick={() => save(subBarcode, ids)}>
+              Gán {ids.length} file gợi ý cho {codeOf(subBarcode)}
+            </Button>
           ))}
-        </Flex>
-      </Flex>
-    </Card>
+        </div>
+      )}
+      <div className="album-grid">
+        {album.files.map((file, i) => (
+          <FileTile
+            key={file.mediaId}
+            file={file}
+            number={i + 1}
+            checked={selected.includes(file.mediaId)}
+            disabled={busy}
+            codeOf={codeOf}
+            onAssign={(subBarcode) => save(subBarcode, [file.mediaId])}
+            onCheck={(on) =>
+              setSelected((now) =>
+                on ? [...now, file.mediaId] : now.filter((id) => id !== file.mediaId),
+              )
+            }
+          />
+        ))}
+      </div>
+      <Collapse size="small" ghost className="album-supplement" items={[{ key: "supplement", label: "Bổ sung ảnh/video vào đơn đã upload",
+        children: <SupplementUpload albumKey={album.key} mediaIds={mediaIds}
+          disabled={assign.isPending || remove.isPending || queued} compact onBusyChange={setSupplementBusy} /> }]} />
+    </section>
     </MediaGallery>
   );
 }
@@ -392,6 +377,7 @@ function FileTile({
   checked,
   disabled,
   codeOf,
+  onAssign,
   onCheck,
 }: {
   file: AlbumFile;
@@ -399,50 +385,62 @@ function FileTile({
   checked: boolean;
   disabled: boolean;
   codeOf: (subBarcode: string) => string;
+  onAssign: (subBarcode: string) => void;
   onCheck: (checked: boolean) => void;
 }) {
   const picture = useLibraryThumbnail(file.mediaId).data ?? null;
   const video = file.mimeType.startsWith("video/");
   const evidence = ({ words }: AlbumSuggestion) =>
     words.length > 0 ? `“${words.join(" ")}”` : undefined;
+  const details = file.details ?? [];
   return (
-    <Flex vertical gap={8} style={{ width: SIZE + 16, padding: 8, borderRadius: 10,
-      border: `1px solid ${checked ? "#0f766e" : "#e9edf1"}`, background: checked ? "#f0f8f6" : "#fff" }}>
-      <MediaPreview mediaId={file.mediaId} mimeType={file.mimeType} picture={picture}
-        label={`${video ? "video" : "ảnh"} ${number}`} width={SIZE} height={SIZE} />
-      <Checkbox disabled={disabled} checked={checked} onChange={(e) => onCheck(e.target.checked)}>
-        File {number}
-        {video && " · video"}
-      </Checkbox>
-      <NoteButton
-        subBarcode={file.assigned?.subBarcode}
-        mediaIds={[file.mediaId]}
-        title={`Ghi chú cho file ${number}`}
-      />
+    <div className={`file-tile${checked ? " file-tile-checked" : ""}${file.assigned ? " is-assigned" : ""}`}>
+      <div className="file-frame">
+        <MediaPreview mediaId={file.mediaId} mimeType={file.mimeType} picture={picture}
+          label={`${video ? "video" : "ảnh"} ${number}`} width="100%" height={SIZE} />
+        <span className={`photo-kind${video ? " is-video" : ""}`}>{video ? "Video" : "Ảnh"}</span>
+        {file.assigned && (
+          <span className="file-order"><CheckCircleFilled /> Đơn {file.assigned.pwOrderId ?? "không mã"}</span>
+        )}
+      </div>
+      <Flex justify="space-between" align="center">
+        <Checkbox disabled={disabled} checked={checked} onChange={(e) => onCheck(e.target.checked)}>
+          File {number}
+          {video && " · video"}
+        </Checkbox>
+        <NoteButton
+          compact
+          subBarcode={file.assigned?.subBarcode}
+          mediaIds={[file.mediaId]}
+          title={`Ghi chú cho file ${number}`}
+        />
+      </Flex>
       {file.supplement && (
         <>
           <Tag color="gold">Bổ sung cho {file.supplement.pwOrderId} · {file.supplement.state === "uploaded" ? "Chờ đồng bộ CRM" : file.supplement.state === "synced" ? "Đã đồng bộ" : "Chưa gửi xong"}</Tag>
           {file.supplement.error && <Typography.Text type="warning">{file.supplement.error}</Typography.Text>}
         </>
       )}
-      {file.assigned && (
-        <Tag color="success">Đơn {file.assigned.pwOrderId ?? "không mã"}</Tag>
-      )}
-      {file.details?.map((line) => (
-        <Typography.Text key={line} type="secondary" style={{ fontSize: 12 }}>
-          {line}
-        </Typography.Text>
-      ))}
       {file.suggestions.map((s) => (
-        <Typography.Text
-          key={s.subBarcode}
-          type={s.needsReview ? "warning" : "secondary"}
-          title={evidence(s) ?? ""}
-        >
-          {!s.needsReview ? "Gợi ý" : "AI gợi ý, cần kiểm tra"} {codeOf(s.subBarcode)}{evidence(s) && ` · ${evidence(s)}`}
-          {s.nearMiss && ` · tên lệch 1 chữ: ${s.nearMiss.join(" ≠ ").toUpperCase()}`}
-        </Typography.Text>
+        <div key={s.subBarcode} className={`file-suggestion${s.needsReview ? " is-review" : ""}`}>
+          <Typography.Text title={evidence(s) ?? ""} className="file-suggestion-text">
+            {!s.needsReview ? "Gợi ý" : "AI gợi ý, cần kiểm tra"} {codeOf(s.subBarcode)}{evidence(s) && ` · ${evidence(s)}`}
+            {s.nearMiss && ` · tên lệch 1 chữ: ${s.nearMiss.join(" ≠ ").toUpperCase()}`}
+          </Typography.Text>
+          {!file.assigned && !file.supplement && (
+            <Button size="small" disabled={disabled} aria-label={`Gán file ${number} vào ${codeOf(s.subBarcode)}`}
+              onClick={() => onAssign(s.subBarcode)}>
+              Assign
+            </Button>
+          )}
+        </div>
       ))}
-    </Flex>
+      {details.length > 0 && (
+        <Typography.Paragraph type="secondary" className="file-details"
+          ellipsis={{ rows: 2, expandable: "collapsible", symbol: (open) => (open ? "Thu gọn" : "Xem lý do") }}>
+          {details.join(" ")}
+        </Typography.Paragraph>
+      )}
+    </div>
   );
 }

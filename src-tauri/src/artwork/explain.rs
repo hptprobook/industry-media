@@ -120,16 +120,14 @@ pub async fn explain(
                     _ => "Chưa gán: chờ bạn chọn hoặc lượt tự gán tiếp theo.".to_string(),
                 });
             }
-        } else if let Some((.., reason)) = pairs.last() {
+        } else if let Some((.., reason)) = pairs
+            .iter()
+            // The design refused after a look at the pictures was the closest: say why.
+            .find(|p| p.3.contains("xác nhận hình không khớp"))
+            .or(pairs.last())
+        {
             lines.push(format!(
                 "AI không thấy mẫu nào khớp trong {compared} artwork đã so: {reason}"
-            ));
-        }
-        let skipped = references.len().saturating_sub(compared);
-        if assigned.is_none() && !pairs.is_empty() && best.is_none() && skipped > 0 {
-            lines.push(format!(
-                "Còn {skipped}/{} artwork đang chờ chưa được so (bị lọc bớt theo chữ và từ khoá).",
-                references.len()
             ));
         }
         found.insert((*id).to_string(), lines);
