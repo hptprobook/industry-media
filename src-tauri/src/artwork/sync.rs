@@ -44,7 +44,12 @@ pub(super) async fn refresh_queue(
         .collect();
     // An order uploaded from here before and rejected since needs new media.
     store::reopen_orders(db, &rejected).await?;
-    let orders: Vec<NewOrder> = orders.into_iter().map(|o| o.order).collect();
+    // Only finished orders take media; the "QC Lỗi" ones are read just to be reopened above.
+    let orders: Vec<NewOrder> = orders
+        .into_iter()
+        .filter(|o| !o.qc_error)
+        .map(|o| o.order)
+        .collect();
     store::replace_orders(db, &orders).await?;
     tracing::info!(orders = orders.len(), "artwork queue read");
     Ok(())
@@ -392,7 +397,8 @@ impl ArtworkSyncHandler {
         .map_err(|error| {
             tracing::warn!(%error, "AI matching failed");
             fail(error.code())
-        })
+        })?;
+        Ok(())
     }
 }
 

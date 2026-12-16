@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 use sqlx::SqlitePool;
 
+use crate::artwork::explain;
 use crate::artwork::matching::Matching;
 use crate::artwork::store::MODEL_VERSION;
 use crate::core::{AppError, AppResult};
@@ -37,6 +38,8 @@ pub struct Suggestion {
     pub similarity: Option<f32>,
     /// Words of the order's artwork read in the file.
     pub words: Vec<String>,
+    /// The word read differently by one letter: (on the artwork, on the product).
+    pub near_miss: Option<(String, String)>,
 }
 
 #[derive(Debug, Serialize)]
@@ -48,6 +51,8 @@ pub struct AlbumFile {
     /// Empty once assigned.
     pub suggestions: Vec<Suggestion>,
     pub supplement: Option<SupplementInfo>,
+    /// Why it was or was not given to an order.
+    pub details: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -137,6 +142,13 @@ pub async fn list(db: &SqlitePool, limit: u32, offset: u32) -> AppResult<(Vec<Al
         .map(|r| r.id.as_str())
         .collect();
     let mut suggestions = suggest(db, &wanted).await?;
+    let shown: Vec<&str> = page
+        .iter()
+        .flatten()
+        .filter(|r| r.download_status == "completed")
+        .map(|r| r.id.as_str())
+        .collect();
+    let mut details = explain::explain(db, &shown).await?;
 
     let albums = page
         .iter_mut()
@@ -173,6 +185,7 @@ pub async fn list(db: &SqlitePool, limit: u32, offset: u32) -> AppResult<(Vec<Al
                             pw_order_id: r.pw_order_id.clone(),
                         }),
                         suggestions: suggestions.remove(&r.id).unwrap_or_default(),
+                        details: details.remove(&r.id).unwrap_or_default(),
                         supplement: r.supplement_pw.as_ref().map(|pw| SupplementInfo {
                             pw_order_id: pw.clone(),
                             state: r.supplement_state.clone().unwrap_or_default(),
@@ -200,6 +213,7 @@ async fn suggest(db: &SqlitePool, wanted: &[&str]) -> AppResult<HashMap<String, 
             if wanted.contains(&id.as_str()) {
                 found.entry(id.clone()).or_default().push(Suggestion {
                     needs_review: matching.ai_note(order, id).is_some(),
+                    near_miss: matching.near_miss(&order.order.sub_barcode, id),
                     sub_barcode: order.order.sub_barcode.clone(),
                     similarity: ranked.similarity,
                     words: ranked.words,

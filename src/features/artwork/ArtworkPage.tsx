@@ -13,6 +13,7 @@ import {
 } from "antd";
 import { PictureOutlined, VideoCameraOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
+import { NoteButton } from "../../components/NoteButton";
 import { QueryError } from "../../components/QueryError";
 import { MediaPreview } from "../../components/MediaPreview";
 import {
@@ -172,11 +173,18 @@ function OrderCard({
         </Flex>
       }
       extra={
-        order.pinned && !photos.some((p) => p.confirmed) && (
-          <Button size="small" onClick={() => onRemove(code)}>
-            Bỏ khỏi danh sách
-          </Button>
-        )
+        <Flex gap={8}>
+          <NoteButton
+            subBarcode={order.subBarcode}
+            mediaIds={photos.map((p) => p.mediaId)}
+            title={`Ghi chú cho đơn ${code}`}
+          />
+          {order.pinned && !photos.some((p) => p.confirmed) && (
+            <Button size="small" onClick={() => onRemove(code)}>
+              Bỏ khỏi danh sách
+            </Button>
+          )}
+        </Flex>
       }
     >
       <div className="artwork-comparison">
@@ -238,6 +246,7 @@ function OrderCard({
               <PhotoTile
                 key={photo.mediaId}
                 photo={photo}
+                subBarcode={order.subBarcode}
                 saving={saving}
                 onReject={() =>
                   onReject({
@@ -272,11 +281,13 @@ function OrderCard({
 
 function PhotoTile({
   photo,
+  subBarcode,
   saving,
   onToggle,
   onReject,
 }: {
   photo: ArtworkPhoto;
+  subBarcode: string;
   saving: boolean;
   onToggle: () => void;
   onReject: () => void;
@@ -339,8 +350,19 @@ function PhotoTile({
           )}
         </>
       )}
+      {photo.nearMiss && (
+        <Typography.Text type="warning">
+          Tên lệch 1 chữ: artwork <Typography.Text code>{photo.nearMiss[0].toUpperCase()}</Typography.Text>≠ sản
+          phẩm <Typography.Text code>{photo.nearMiss[1].toUpperCase()}</Typography.Text>
+        </Typography.Text>
+      )}
       {photo.aiNote == null && photo.needsReview && <Tag color="warning">Cần kiểm tra chữ</Tag>}
       {confirmed && <Tag color="success">Đã chọn</Tag>}
+      <NoteButton
+        subBarcode={subBarcode}
+        mediaIds={[mediaId]}
+        title={`Ghi chú cho ${video ? "video" : "ảnh"} gợi ý`}
+      />
       {confirmed ? (
         <Button size="small" disabled={saving} onClick={onToggle}>
           Bỏ chọn

@@ -14,7 +14,7 @@ use crate::jobs::{self, JobEngine};
 /// Waiting pictures that are asked about at once.
 pub const FULL: usize = 30;
 /// Longest a picture waits for others.
-const LONGEST: Duration = Duration::from_secs(10 * 60);
+const LONGEST: Duration = Duration::from_secs(5 * 60);
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 const KEY: &str = "ai.waiting";
 
@@ -115,8 +115,8 @@ mod tests {
 
     #[test]
     fn a_wait_ends_after_the_longest_time() {
-        assert!(!due(1_000, 600_999));
-        assert!(due(1_000, 601_000));
+        assert!(!due(1_000, 300_999));
+        assert!(due(1_000, 301_000));
         assert!(due(0, 1_800_000_000_000));
     }
 }

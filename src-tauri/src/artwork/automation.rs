@@ -625,6 +625,7 @@ mod tests {
             .enumerate()
         {
             media(&db, id, n as i64).await;
+            read(&db, &format!("media:{id}"), "").await;
         }
         answer(&db, "A", "sure", 0.92).await;
         answer(&db, "B", "sure", 0.97).await;
@@ -642,6 +643,62 @@ mod tests {
         assert_eq!(owners["sure"], "B");
         assert_eq!(owners["manual"], "A");
         assert_eq!(owners["rejected"], "A");
+    }
+
+    #[tokio::test]
+    async fn cached_same_theme_match_is_hidden_and_never_assigned() {
+        let (_dir, db) = fixture().await;
+        order(&db, &["4272040909", "GREG", "NATE", "blank"]).await;
+        read(&db, "art:4272040909", "12 3 6 9 sold").await;
+        read(&db, "art:GREG", "GREG").await;
+        read(&db, "art:NATE", "NATE").await;
+        for (n, (code, id, text)) in [
+            ("4272040909", "wrong-photo", "SOLID JAMIE SERHANT."),
+            ("4272040909", "wrong-video", "SOLD JAMIE SERHANT."),
+            ("GREG", "greg", "G GREG"),
+            ("NATE", "nate", "N NATE"),
+            ("blank", "extra-name", "JAMIE SERHANT"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            media(&db, id, n as i64).await;
+            read(&db, &format!("media:{id}"), text).await;
+            // Even an overconfident cached answer cannot override contradictory lettering.
+            answer(&db, code, id, 1.0).await;
+        }
+        media(&db, "unread", 5).await;
+        answer(&db, "blank", "unread", 1.0).await;
+        let matching = Matching::load(&db).await.unwrap();
+        let wrong_order = matching
+            .orders
+            .iter()
+            .find(|o| o.order.sub_barcode == "4272040909")
+            .unwrap();
+        assert!(matching.display_candidates(wrong_order).is_empty());
+        for id in ["wrong-photo", "wrong-video"] {
+            assert!(matching.lettering_conflicts("4272040909", id));
+            assert!(!matching.identity_verified("4272040909", id));
+        }
+        assert!(matching.lettering_conflicts("blank", "extra-name"));
+        assert!(!matching.identity_verified("blank", "unread"));
+        assign(&db).await.unwrap();
+        let owners = owners(&db).await;
+        assert_eq!(owners.len(), 2);
+        assert_eq!(owners["greg"], "GREG");
+        assert_eq!(owners["nate"], "NATE");
+        // Keep an earlier manual choice visible for undo, but block it from automatic upload.
+        store::confirm(&db, "wrong-photo", "4272040909", 1, None)
+            .await
+            .unwrap();
+        let matching = Matching::load(&db).await.unwrap();
+        let wrong_order = matching
+            .orders
+            .iter()
+            .find(|o| o.order.sub_barcode == "4272040909")
+            .unwrap();
+        assert_eq!(matching.display_candidates(wrong_order).len(), 1);
+        assert!(!matching.identity_verified("4272040909", "wrong-photo"));
     }
 
     #[tokio::test]

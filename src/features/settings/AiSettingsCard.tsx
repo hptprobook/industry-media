@@ -8,11 +8,13 @@ import type { AppConfig } from "../../types/api";
 interface FormValues {
   aiEnabled: boolean;
   aiModel?: string | undefined;
+  aiReviewModel?: string | undefined;
 }
 
 const toForm = (c: AppConfig): FormValues => ({
   aiEnabled: c.aiEnabled,
   aiModel: c.aiModel ?? undefined,
+  aiReviewModel: c.aiReviewModel ?? undefined,
 });
 
 const HAS_KEY = ["ai", "hasKey"] as const;
@@ -85,7 +87,7 @@ export function AiSettingsCard({ config }: { config: AppConfig }) {
         initialValues={toForm(config)}
         onFinish={(v) =>
           update.mutate(
-            { aiEnabled: v.aiEnabled, aiModel: v.aiModel ?? "" },
+            { aiEnabled: v.aiEnabled, aiModel: v.aiModel ?? "", aiReviewModel: v.aiReviewModel ?? "" },
             { onSuccess: () => void message.success("Đã lưu cài đặt AI") },
           )
         }
@@ -104,6 +106,20 @@ export function AiSettingsCard({ config }: { config: AppConfig }) {
             showSearch
             placeholder="Bấm “Tải danh sách model”"
             options={names.map((name) => ({ value: name, label: name }))}
+          />
+        </Form.Item>
+        <Form.Item
+          name="aiReviewModel"
+          label="Model rà soát file còn sót"
+          extra="Dùng cho nút “Rà soát file còn sót” ở trang Album. Để trống thì dùng model ở trên."
+        >
+          <Select
+            allowClear
+            showSearch
+            placeholder="Giống model so ảnh"
+            options={[...new Set([...names, ...(config.aiReviewModel ? [config.aiReviewModel] : [])])].map(
+              (name) => ({ value: name, label: name }),
+            )}
           />
         </Form.Item>
         <Flex gap={8} wrap style={{ marginBottom: 12 }}>

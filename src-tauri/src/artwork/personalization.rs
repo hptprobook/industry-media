@@ -96,8 +96,6 @@ pub fn distinctive(words: &[String]) -> bool {
 pub fn meaningful(words: &[String]) -> bool {
     words.iter().any(|w| w.chars().any(char::is_alphabetic))
 }
-/// Exact tokens, including names and dates. A glued OCR token may be segmented entirely into
-/// expected words, but prefixes/extra letters/fuzzy edit-distance matches never prove identity.
 fn segment(word: &str, expected: &[String]) -> Option<Vec<usize>> {
     let mut dp: Vec<Option<Vec<usize>>> = vec![None; word.len() + 1];
     dp[0] = Some(Vec::new());
@@ -115,6 +113,26 @@ fn segment(word: &str, expected: &[String]) -> Option<Vec<usize>> {
     }
     dp[word.len()].take()
 }
+/// A single-name crest can repeat its initial beside the complete name. Keep this narrow:
+/// exactly one standalone initial and one identical, distinctive name on the other side.
+fn same_name_with_monogram(name: &[String], decorated: &[String]) -> bool {
+    let [name] = name else {
+        return false;
+    };
+    if !name.chars().all(char::is_alphabetic) || !distinctive(std::slice::from_ref(name)) {
+        return false;
+    }
+    let [first, second] = decorated else {
+        return false;
+    };
+    let initial_matches = |initial: &str| {
+        initial.chars().count() == 1 && initial.chars().next() == name.chars().next()
+    };
+    (first == name && initial_matches(second)) || (second == name && initial_matches(first))
+}
+
+/// Exact tokens, including names and dates, with a narrow allowance for a repeated monogram.
+/// A glued OCR token may be segmented entirely into expected words; partial names never suffice.
 pub fn verify(variants: &[String], media: &str) -> Option<Vec<String>> {
     let observed = tokens(media);
     if observed.is_empty() {
@@ -126,6 +144,11 @@ pub fn verify(variants: &[String], media: &str) -> Option<Vec<String>> {
         .filter(|v| meaningful(v))
         .collect();
     for variant in &expected {
+        if same_name_with_monogram(variant, &observed)
+            || same_name_with_monogram(&observed, variant)
+        {
+            return Some(variant.clone());
+        }
         // OCR splits cursive words or apostrophes differently: require the complete same ordered
         // letters/digits, never an edit-distance/name substitution or a partial prefix.
         if observed.concat() == variant.concat() {
@@ -204,9 +227,72 @@ pub fn verify(variants: &[String], media: &str) -> Option<Vec<String>> {
         .then(|| union.into_iter().filter(|w| allowed.contains(w)).collect())
 }
 
+/// Letters inserted, removed or replaced between two words is exactly one.
+fn one_edit(a: &str, b: &str) -> bool {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let start = short.iter().zip(&long).take_while(|(x, y)| x == y).count();
+    match long.len() - short.len() {
+        0 => start < short.len() && short[start + 1..] == long[start + 1..],
+        1 => short[start..] == long[start + 1..],
+        _ => false,
+    }
+}
+
+/// The single word two readings disagree on, as (artwork, product), when it differs by one letter
+/// and everything else is the same. Short words, numbers and dates never qualify: it is a hint for
+/// the user and for reading again, not proof that the names are the same.
+pub fn one_letter_off(artwork: &str, product: &str) -> Option<(String, String)> {
+    let art = tokens(artwork);
+    let seen = tokens(product);
+    if art.len() != seen.len() {
+        return None;
+    }
+    let only_art: Vec<_> = art.iter().filter(|w| !seen.contains(w)).collect();
+    let only_seen: Vec<_> = seen.iter().filter(|w| !art.contains(w)).collect();
+    let ([a], [b]) = (only_art.as_slice(), only_seen.as_slice()) else {
+        return None;
+    };
+    let word = |w: &str| w.chars().count() >= 4 && w.chars().all(char::is_alphabetic);
+    (word(a) && word(b) && one_edit(a, b)).then(|| ((*a).clone(), (*b).clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_letter_of_one_long_word_counts_as_a_near_miss() {
+        assert_eq!(
+            one_letter_off("NICK MCARTHY", "NICK MCCARTHY"),
+            Some(("mcarthy".into(), "mccarthy".into()))
+        );
+        assert!(one_letter_off("DR SOFIANE MANNOUBI", "DR SOFIANE MANNOUNI").is_some());
+        assert!(one_letter_off("NICK MCCARTHY", "NICK MCCARTHY").is_none());
+        assert!(one_letter_off("NICK MCARTHY", "MICK MCCARTHY").is_none());
+        assert!(one_letter_off("Adam Cogdill", "Jeff Cogdill").is_none());
+        assert!(one_letter_off("GREG 2025", "GREG 2026").is_none());
+        assert!(one_letter_off("BOB SMITH", "ROB SMITH").is_none());
+        assert!(one_letter_off("MCCARTHY", "NICK MCCARTHY").is_none());
+    }
+
+    #[test]
+    fn a_single_name_accepts_only_its_repeated_monogram_initial() {
+        for decorated in ["G GREG", "GREG G", "G\nGREG"] {
+            assert!(verify(&["GREG".into()], decorated).is_some());
+            assert!(verify(&[decorated.into()], "GREG").is_some());
+        }
+        for wrong in ["H GREG", "G H GREG", "G GREGG", "G GRE", "G GEORGE", "G"] {
+            assert!(verify(&["GREG".into()], wrong).is_none());
+            assert!(verify(&[wrong.into()], "GREG").is_none());
+        }
+        assert!(verify(&["FAMILY".into()], "F FAMILY").is_none());
+        assert!(verify(&["G GREG".into()], "H GREG").is_none());
+        assert!(verify(&["Adam Cogdill".into()], "A Adam Cogdill").is_none());
+        assert!(verify(&["GREG 2026".into()], "G GREG 2025").is_none());
+    }
+
     #[test]
     fn identical_design_wrong_name_or_one_letter_is_not_a_match() {
         let art = vec!["Dan Feist Extra Mile Award 2026 Adam Cogdill".into()];

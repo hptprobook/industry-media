@@ -1,5 +1,6 @@
 import { invoke, isTauri, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
 import type {
+  ReviewSummary,
   DesktopSettings,
   AlbumPage,
   SupplementInput,
@@ -108,6 +109,10 @@ export const backend = {
   libraryDelete: (ids: string[]) => call<LibraryDeleted>("library_delete", { ids }),
   artworkOverview: () => call<ArtworkOverview>("artwork_overview"),
   artworkSync: () => call<boolean>("artwork_sync"),
+  artworkNoteAdd: (subBarcode: string | undefined, mediaIds: string[], note: string) =>
+    call<string>("artwork_note_add", { subBarcode: subBarcode ?? null, mediaIds, note }),
+  artworkClean: () => call<{ answers: number; files: number }>("artwork_clean"),
+  artworkRescan: () => call<null>("artwork_rescan"),
   artworkAskAiNow: () => call<null>("artwork_ask_ai_now"),
   artworkAddOrder: (code: string) => call<number>("artwork_add_order", { code }),
   artworkRemoveOrder: (code: string) => call<null>("artwork_remove_order", { code }),
@@ -134,6 +139,8 @@ export const backend = {
   aiHasKey: () => call<boolean>("ai_has_key"),
   /** Write-only: the key goes to the OS keychain and is never read back. `""` removes it. */
   aiSetKey: (key: string) => call<boolean>("ai_set_key", { key }),
+  /** Paid: compares every file without an order with all designs again. */
+  aiReviewLeftovers: () => call<ReviewSummary>("ai_review_leftovers"),
   aiListModels: () => call<string[]>("ai_list_models"),
   aiTest: (model: string) => call<AiTest>("ai_test", { model }),
   /** One paid call: which of the designs each product (its pictures) was made from. */

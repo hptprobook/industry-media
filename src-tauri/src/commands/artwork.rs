@@ -7,8 +7,11 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+use crate::artwork::automation;
 use crate::artwork::frames;
 use crate::artwork::matching::Matching;
+use crate::artwork::notes;
+use crate::artwork::reset;
 use crate::artwork::service;
 use crate::artwork::store::{self, Counts, OrderRef};
 use crate::artwork::sync;
@@ -59,6 +62,46 @@ pub async fn artwork_ask_ai_now(state: State<'_, AppState>) -> AppResult<()> {
     sync::request_follow_up_sync(&state.db).await?;
     state.jobs.wake();
     Ok(())
+}
+
+/// Clears what is no longer used. Waits for a scan or upload in progress.
+#[tauri::command]
+pub async fn artwork_clean(state: State<'_, AppState>) -> AppResult<reset::Cleaned> {
+    let _pipeline = automation::PIPELINE.lock().await;
+    reset::clean(&state.db, &state.paths.artwork_cache_dir).await
+}
+
+/// Downloads, reads and compares every artwork again. Paid. Waits like `artwork_clean`.
+#[tauri::command]
+pub async fn artwork_rescan(state: State<'_, AppState>) -> AppResult<()> {
+    let pipeline = automation::PIPELINE.lock().await;
+    reset::forget_artworks(&state.db).await?;
+    drop(pipeline);
+    sync::request_follow_up_sync(&state.db).await?;
+    waiting::ask_now(&state.db).await?;
+    state.jobs.wake();
+    Ok(())
+}
+
+/// Saves the user's note on an order or files and returns the path of the notes file.
+#[tauri::command]
+pub async fn artwork_note_add(
+    state: State<'_, AppState>,
+    sub_barcode: Option<String>,
+    media_ids: Vec<String>,
+    note: String,
+) -> AppResult<String> {
+    let note = note.trim();
+    if note.is_empty() || note.len() > 4000 || media_ids.len() > 50 {
+        return Err(AppError::Validation("ghi chú".into()));
+    }
+    let places = notes::Places {
+        data: &state.paths.data_dir,
+        cache: &state.paths.artwork_cache_dir,
+        media: &state.paths.media_original_dir,
+    };
+    let file = notes::add(&state.db, places, sub_barcode.as_deref(), &media_ids, note).await?;
+    Ok(file.display().to_string())
 }
 
 #[tauri::command]
@@ -115,6 +158,8 @@ pub struct Photo {
     pub confirmed: bool,
     /// The AI's reason, when it suggested this photo.
     pub ai_note: Option<String>,
+    /// The word read differently by one letter: (on the artwork, on the product).
+    pub near_miss: Option<(String, String)>,
 }
 
 #[derive(Debug, Serialize)]
@@ -185,6 +230,7 @@ pub async fn artwork_orders(
                 caption: info.caption.clone(),
                 confirmed: info.confirmed_sub_barcode.is_some(),
                 ai_note: matching.ai_note(order, &info.id).map(str::to_string),
+                near_miss: matching.near_miss(&order.order.sub_barcode, &info.id),
             });
         }
         let mut thumbs = Vec::new();
@@ -229,6 +275,14 @@ pub async fn artwork_confirm(state: State<'_, AppState>, input: ConfirmInput) ->
         (Some(code), Some(rank)) if rank >= 1 => {
             if !store::order_exists(&state.db, code).await? {
                 return Err(invalid());
+            }
+            if Matching::load(&state.db)
+                .await?
+                .lettering_conflicts(code, &input.media_id)
+            {
+                return Err(AppError::Validation(
+                    "Chữ trên sản phẩm không khớp artwork; không thể chọn media này".into(),
+                ));
             }
             store::confirm(
                 &state.db,
@@ -293,6 +347,16 @@ pub async fn artwork_confirm_all(
         && input.picks.iter().all(|p| p.rank >= 1);
     if !picks_valid || !store::order_exists(&state.db, &input.sub_barcode).await? {
         return Err(AppError::Validation("Xác nhận không hợp lệ".into()));
+    }
+    let matching = Matching::load(&state.db).await?;
+    if input
+        .picks
+        .iter()
+        .any(|p| matching.lettering_conflicts(&input.sub_barcode, &p.media_id))
+    {
+        return Err(AppError::Validation(
+            "Có media không khớp chữ với artwork; chưa chọn media nào".into(),
+        ));
     }
     let picks: Vec<_> = input
         .picks

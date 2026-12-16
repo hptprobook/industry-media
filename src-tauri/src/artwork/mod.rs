@@ -6,11 +6,15 @@
 
 pub mod ai;
 pub mod automation;
+pub mod explain;
 pub mod fetch;
 pub mod frames;
 pub mod matching;
+pub mod notes;
 pub mod personalization;
 pub mod refresh;
+pub mod reset;
+pub mod review;
 pub mod selection;
 pub mod service;
 pub mod store;

@@ -23,6 +23,8 @@ pub struct AppConfig {
     /// Match media with a vision model bought through ViLao. Off means no matching at all.
     pub ai_enabled: bool,
     pub ai_model: Option<String>,
+    /// For the second look at files without an order; `None` uses `ai_model`.
+    pub ai_review_model: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -39,6 +41,7 @@ impl Default for AppConfig {
             log_level: LogLevel::Info,
             ai_enabled: false,
             ai_model: None,
+            ai_review_model: None,
         }
     }
 }
@@ -81,6 +84,8 @@ pub struct ConfigUpdate {
     pub ai_enabled: Option<bool>,
     /// `""` clears the model.
     pub ai_model: Option<String>,
+    /// `""` goes back to `ai_model`.
+    pub ai_review_model: Option<String>,
 }
 
 impl AppConfig {
@@ -121,6 +126,10 @@ impl AppConfig {
         if let Some(v) = update.ai_model {
             let model = v.trim();
             next.ai_model = (!model.is_empty()).then(|| model.to_string());
+        }
+        if let Some(v) = update.ai_review_model {
+            let model = v.trim();
+            next.ai_review_model = (!model.is_empty()).then(|| model.to_string());
         }
         if (self.auto_upload_enabled || self.packaging_auto_upload_enabled)
             && (next.auto_upload_enabled || next.packaging_auto_upload_enabled)

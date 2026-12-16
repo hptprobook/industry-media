@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artwork-clean"
+description = "Enables the artwork_clean command without any pre-configured scope."
+commands.allow = ["artwork_clean"]
+
+[[permission]]
+identifier = "deny-artwork-clean"
+description = "Denies the artwork_clean command without any pre-configured scope."
+commands.deny = ["artwork_clean"]

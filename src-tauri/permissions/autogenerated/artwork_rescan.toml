@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artwork-rescan"
+description = "Enables the artwork_rescan command without any pre-configured scope."
+commands.allow = ["artwork_rescan"]
+
+[[permission]]
+identifier = "deny-artwork-rescan"
+description = "Denies the artwork_rescan command without any pre-configured scope."
+commands.deny = ["artwork_rescan"]

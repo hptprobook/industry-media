@@ -52,7 +52,11 @@ pub async fn update_config(
         .map_err(|e| crate::core::AppError::Internal(e.to_string()))??;
     *guard = next.clone();
     drop(guard);
-    if changed.iter().any(|f| f.starts_with("ai")) {
+    // The review model is only used on request: nothing to rescan for it.
+    if changed
+        .iter()
+        .any(|f| matches!(*f, "aiEnabled" | "aiModel"))
+    {
         crate::artwork::ai::set_active(&state.db, next.active_ai_model()).await?;
         if next.industry_base_url.is_some() {
             crate::artwork::sync::request_follow_up_sync(&state.db).await?;
@@ -117,6 +121,9 @@ fn changed_fields(a: &AppConfig, b: &AppConfig) -> Vec<&'static str> {
     }
     if a.ai_model != b.ai_model {
         out.push("aiModel");
+    }
+    if a.ai_review_model != b.ai_review_model {
+        out.push("aiReviewModel");
     }
     out
 }

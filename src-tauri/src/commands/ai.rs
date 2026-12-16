@@ -6,7 +6,7 @@ use base64::Engine;
 use serde::Serialize;
 use tauri::State;
 
-use crate::artwork::{ai, frames, sync};
+use crate::artwork::{ai, automation, frames, review, sync};
 use crate::core::{AppError, AppResult, AppState};
 
 #[derive(Debug, Serialize)]
@@ -180,6 +180,42 @@ fn client(state: &AppState, model: &str) -> AppResult<ai::Vilao> {
 #[tauri::command]
 pub async fn ai_list_models(state: State<'_, AppState>) -> AppResult<Vec<String>> {
     client(&state, "")?.models().await.map_err(failed)
+}
+
+/// One paid pass over the files without an order, with the review model if one is set.
+#[tauri::command]
+pub async fn ai_review_leftovers(state: State<'_, AppState>) -> AppResult<review::Summary> {
+    static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _running = RUNNING
+        .try_lock()
+        .map_err(|_| AppError::Validation("Đang rà soát, hãy chờ xong".into()))?;
+    let config = state.config.read().await.clone();
+    let model = config
+        .active_ai_model()
+        .ok_or_else(|| AppError::Validation("Bật AI và chọn model trước".into()))?;
+    let reviewer = config.ai_review_model.as_deref().unwrap_or(model);
+    let ai = client(&state, reviewer)?;
+    // Waits for a scan or upload in progress, so the two do not ask or assign at once.
+    let pipeline = automation::PIPELINE.lock().await;
+    let summary = review::run(
+        &state.db,
+        &state.paths.artwork_cache_dir,
+        &state.paths.media_original_dir,
+        &ai,
+        model,
+    )
+    .await
+    .map_err(|error| match error {
+        ai::IndexError::Ai(e) => failed(e),
+        ai::IndexError::App(e) => e,
+    })?;
+    drop(pipeline);
+    // The next run assigns what now passes, and uploads it when that is on.
+    if summary.matched > 0 {
+        sync::request_follow_up_sync(&state.db).await?;
+        state.jobs.wake();
+    }
+    Ok(summary)
 }
 
 /// Reads one downloaded artwork so the user can judge the speed and accuracy of a model.

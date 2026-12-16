@@ -182,7 +182,7 @@ async fn reads_frames_from_a_video() {
 }
 
 #[tokio::test]
-async fn queue_takes_qc_error_orders_and_reopens_uploaded_ones() {
+async fn queue_leaves_qc_error_orders_out_and_reopens_uploaded_ones() {
     use crate::industry::dto::permission;
     use crate::industry::mock::{sample_user, MockIndustryClient};
     use crate::industry::IndustryClient;
@@ -223,5 +223,11 @@ async fn queue_takes_qc_error_orders_and_reopens_uploaded_ones() {
             .fetch_all(&db)
             .await
             .unwrap();
-    assert_eq!(listed, ["SB1", "SB2"]);
+    assert_eq!(listed, ["SB1"]);
+    let finished: bool =
+        sqlx::query_scalar("SELECT finished FROM uploaded_orders WHERE pw_order_id = 'PW2'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(!finished);
 }

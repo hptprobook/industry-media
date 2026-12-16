@@ -20,10 +20,13 @@ import { DeleteOutlined, UploadOutlined } from "@ant-design/icons";
 import { useUploadQueue } from "../upload/UploadQueue";
 import { toBackendError } from "../../services/backend";
 import dayjs from "dayjs";
+import { NoteButton } from "../../components/NoteButton";
 import { QueryError } from "../../components/QueryError";
 import { MediaPreview } from "../../components/MediaPreview";
 import {
   useAlbumAssign,
+  useConfig,
+  useReviewLeftovers,
   useAlbums,
   useLibraryThumbnail,
   useLibraryDelete,
@@ -33,6 +36,7 @@ import type {
   AlbumFile,
   AlbumOrderChoice,
   AlbumSuggestion,
+  ReviewSummary,
 } from "../../types/api";
 
 const PAGE_SIZE = 10;
@@ -49,9 +53,12 @@ export function AlbumsPage() {
   };
   return (
     <Flex ref={top} vertical gap={16}>
-      <Typography.Title level={3} style={{ margin: 0 }}>
-        Album
-      </Typography.Title>
+      <Flex justify="space-between" align="center" wrap gap={8}>
+        <Typography.Title level={3} style={{ margin: 0 }}>
+          Album
+        </Typography.Title>
+        <ReviewButton />
+      </Flex>
 
       {albums.error && (
         <QueryError
@@ -81,6 +88,61 @@ export function AlbumsPage() {
         />
       )}
     </Flex>
+  );
+}
+
+function ReviewReport({ summary: r }: { summary: ReviewSummary }) {
+  return (
+    <div style={{ maxHeight: "60vh", overflow: "auto" }}>
+      <Typography.Paragraph strong>
+        Đã rà soát {r.files} file với {r.designs} artwork: {r.matched} file tìm được mẫu,{" "}
+        {r.files - r.matched - r.failed} file không có mẫu khớp
+        {r.failed > 0 && `, ${r.failed} file chưa trả lời đủ`}.
+      </Typography.Paragraph>
+      {r.items.map((item) => (
+        <div key={item.mediaId} style={{ marginBottom: 12 }}>
+          <Tag color={item.matched ? "success" : "default"}>
+            {item.matched ? "Tìm được mẫu" : "Chưa tìm được"}
+          </Tag>
+          <Typography.Text>{item.name}</Typography.Text>
+          {item.details.map((line) => (
+            <Typography.Paragraph key={line} type="secondary" style={{ margin: 0 }}>
+              {line}
+            </Typography.Paragraph>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ReviewButton() {
+  const { data: config } = useConfig();
+  const review = useReviewLeftovers();
+  const { modal, message } = App.useApp();
+  const model = config?.aiReviewModel ?? config?.aiModel;
+  if (!config?.aiEnabled || !model) return null;
+  const start = () =>
+    modal.confirm({
+      title: "Rà soát file còn sót?",
+      content: `Model ${model} so lại mọi file chưa gán với toàn bộ artwork đang chờ (model khác model so ảnh thì đọc lại cả chữ trên artwork và file). Có tính phí, có thể mất vài phút. File khớp chắc chắn được xử lý như lần so thường (kể cả tự động upload nếu đang bật). Đổi model trong Cài đặt.`,
+      okText: "Rà soát",
+      cancelText: "Huỷ",
+      onOk: () =>
+        review.mutate(undefined, {
+          onSuccess: (r) =>
+            void modal.info({
+              title: "Kết quả rà soát",
+              width: 720,
+              content: <ReviewReport summary={r} />,
+            }),
+          onError: (e) => void message.error(toBackendError(e).message, 8),
+        }),
+    });
+  return (
+    <Button loading={review.isPending} onClick={start}>
+      Rà soát file còn sót
+    </Button>
   );
 }
 
@@ -352,6 +414,11 @@ function FileTile({
         File {number}
         {video && " · video"}
       </Checkbox>
+      <NoteButton
+        subBarcode={file.assigned?.subBarcode}
+        mediaIds={[file.mediaId]}
+        title={`Ghi chú cho file ${number}`}
+      />
       {file.supplement && (
         <>
           <Tag color="gold">Bổ sung cho {file.supplement.pwOrderId} · {file.supplement.state === "uploaded" ? "Chờ đồng bộ CRM" : file.supplement.state === "synced" ? "Đã đồng bộ" : "Chưa gửi xong"}</Tag>
@@ -361,6 +428,11 @@ function FileTile({
       {file.assigned && (
         <Tag color="success">Đơn {file.assigned.pwOrderId ?? "không mã"}</Tag>
       )}
+      {file.details?.map((line) => (
+        <Typography.Text key={line} type="secondary" style={{ fontSize: 12 }}>
+          {line}
+        </Typography.Text>
+      ))}
       {file.suggestions.map((s) => (
         <Typography.Text
           key={s.subBarcode}
@@ -368,6 +440,7 @@ function FileTile({
           title={evidence(s) ?? ""}
         >
           {!s.needsReview ? "Gợi ý" : "AI gợi ý, cần kiểm tra"} {codeOf(s.subBarcode)}{evidence(s) && ` · ${evidence(s)}`}
+          {s.nearMiss && ` · tên lệch 1 chữ: ${s.nearMiss.join(" ≠ ").toUpperCase()}`}
         </Typography.Text>
       ))}
     </Flex>

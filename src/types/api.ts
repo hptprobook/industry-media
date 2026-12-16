@@ -19,14 +19,25 @@ export interface AppConfig {
   logLevel: LogLevel;
   aiEnabled: boolean;
   aiModel: string | null;
+  /** For the second look at files without an order; null uses `aiModel`. */
+  aiReviewModel?: string | null;
 }
 
 /** Partial update; `industryBaseUrl: ""` clears the URL. */
-export type ConfigUpdate = Partial<Omit<AppConfig, "version" | "industryBaseUrl" | "aiModel">> & {
+export type ConfigUpdate = Partial<Omit<AppConfig, "version" | "industryBaseUrl" | "aiModel" | "aiReviewModel">> & {
   industryBaseUrl?: string;
   /** `""` clears the model. */
   aiModel?: string;
+  aiReviewModel?: string;
 };
+
+export interface ReviewSummary {
+  files: number;
+  designs: number;
+  matched: number;
+  failed: number;
+  items: { mediaId: string; name: string; matched: boolean; details: string[] }[];
+}
 
 export interface AiCost {
   inputTokens: number;
@@ -488,6 +499,8 @@ export interface ArtworkPhoto {
   /** The AI's reason, when it suggested this photo. */
   aiNote?: string | null;
   needsReview?: boolean;
+  /** Word read differently by one letter: [on the artwork, on the product]. */
+  nearMiss?: [string, string] | null;
   mediaId: string;
   rank: number;
   /** Confidence the AI reported, 0 to 1. */
@@ -542,6 +555,8 @@ export interface AlbumAssigned {
 
 export interface AlbumSuggestion {
   needsReview?: boolean;
+  /** Word read differently by one letter: [on the artwork, on the product]. */
+  nearMiss?: [string, string] | null;
   subBarcode: string;
   similarity: number | null;
   words: string[];
@@ -557,6 +572,8 @@ export interface AlbumFile {
   mimeType: string;
   assigned: AlbumAssigned | null;
   suggestions: AlbumSuggestion[];
+  /** Why the file was or was not given to an order. */
+  details?: string[];
 }
 
 export interface Album {

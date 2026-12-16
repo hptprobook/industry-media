@@ -37,9 +37,14 @@ Lỗi mạng/tin không còn đọc được không được xem là like; FLOOD
 Việc nhận diện artwork **chỉ do AI (ViLao) làm**; máy này không chạy model so hình nào. Xem
 [ADR 0019](docs/adr/0019-vilao-vision-model.md).
 
+Prompt đọc chữ và so ảnh yêu cầu bỏ qua chú thích sản xuất trên artwork: kích thước/đường đo,
+`fire-roasting`, bảng màu và mã màu. Tên, ngày tháng và chữ thực sự thuộc thiết kế vẫn phải khớp;
+tên cách điệu không được đoán thành tên quen thuộc. Thay đổi prompt chỉ áp dụng cho lượt gọi AI mới,
+không tự sửa kết quả đọc đã lưu.
+
 1. Trang **Cài đặt**: nhập địa chỉ server Industry và đăng nhập; bật **AI so ảnh (ViLao)** (mục bên dưới). Video cần FFmpeg (bộ cài Windows đã kèm sẵn; gói `.deb` cho Ubuntu tự cài kèm qua `apt`; macOS và bản Linux khác phải tự cài).
 2. Trang **So artwork**: bấm *Lấy đơn và so ảnh*. App tải artwork, thu nhỏ ảnh, chụp 1 khung hình mỗi video rồi hỏi AI.
-3. Đơn có ứng viên được đưa lên trước; có thể bấm *Apply* hoặc *Khớp hết*. Nhãn *Cần kiểm tra chữ* là gợi ý app không đủ chắc để tự upload.
+3. Đơn có ứng viên được đưa lên trước; có thể bấm *Apply* hoặc *Khớp hết*. Nhãn *Cần kiểm tra chữ* là gợi ý app không đủ chắc để tự upload. Khi đã đọc được chữ hai phía và mọi artwork đều mâu thuẫn với sản phẩm, app loại gợi ý đó và chặn Apply/Khớp hết từ màn hình cũ. File đã chọn vẫn hiển thị để bỏ chọn, nhưng không tự upload khi không khớp chữ.
 4. Có thể lấy một đơn ở trạng thái bất kỳ bằng ô *Lấy một đơn theo mã*.
 
 App tự lấy lại đơn chờ Media cùng lúc bắt đầu lượt kiểm tra like Telegram, nghỉ 1 phút giữa các lượt.
@@ -54,7 +59,7 @@ Trong "So artwork", bấm **Cancel** trên một ảnh: ảnh đó không đư�
 
 Mặc định tắt; tắt thì không có gợi ý nào và không bật được tự động upload. Tạo API key trên [ViLao](https://vilao.ai), thêm vào key một model đọc được ảnh, rồi vào **Cài đặt → AI so ảnh (ViLao)**: lưu API key, tải danh sách model, bấm **Thử model** để xem thời gian và chữ đọc được, bật công tắc và lưu. API key nằm trong kho bảo mật của hệ điều hành, không ghi vào file cấu hình.
 
-Ảnh/video được hỏi gộp theo thứ tự gửi (album đi cùng nhau), tối đa 30 ảnh sản phẩm và 16 artwork một lần gọi (đọc chữ cũng gộp tới 30 ảnh), chạy tối đa 3 lần gọi cùng lúc, AI trả lời riêng cho từng file. Mỗi file chỉ lấy 6 artwork có chữ hoặc chủ đề gần nhất; artwork nằm ngoài nhóm đó có thể không được xét. Để đỡ tốn lượt gọi, AI chỉ được hỏi khi đủ 30 ảnh/video đang chờ, hoặc đã chờ 10 phút, hoặc khi bấm **Hỏi AI ngay**; artwork mới cũng chưa được đọc trong lúc chờ. Mã đơn trên ảnh đóng gói chỉ do AI đọc (30 ảnh một lần gọi; ảnh không có câu trả lời được hỏi lại riêng; nhãn có thể có tên/địa chỉ khách). Chưa bật AI thì ảnh chờ quét, vẫn gõ mã tay được.
+Ảnh/video được hỏi gộp theo thứ tự gửi (album đi cùng nhau), tối đa 30 ảnh sản phẩm và 16 artwork một lần gọi (đọc chữ cũng gộp tới 30 ảnh), chạy tối đa 3 lần gọi cùng lúc, AI trả lời riêng cho từng file. Mỗi file chỉ lấy 6 artwork có chữ hoặc chủ đề gần nhất; artwork nằm ngoài nhóm đó có thể không được xét. Để đỡ tốn lượt gọi, AI chỉ được hỏi khi đủ 30 ảnh/video đang chờ, hoặc đã chờ 5 phút, hoặc khi bấm **Hỏi AI ngay**; artwork mới cũng chưa được đọc trong lúc chờ. Mã đơn trên ảnh đóng gói chỉ do AI đọc (30 ảnh một lần gọi; ảnh không có câu trả lời được hỏi lại riêng; nhãn có thể có tên/địa chỉ khách). Chưa bật AI thì ảnh chờ quét, vẫn gõ mã tay được.
 
 **Lưu ý:** ảnh sản phẩm và artwork, gồm cả tên khách in trên đó, được gửi ra ngoài qua ViLao, và mỗi lần gọi model đều tính tiền (kể cả nút Thử model).
 
@@ -239,7 +244,13 @@ Sau khi quét toàn bộ, app xét lại các gán tự động chưa upload. Tr
 
 Lựa chọn thủ công và file đã upload/duyệt được giữ. Khi bạn chọn thủ công, app có thể nhường chỗ từ file tự gán chưa upload; nếu bộ thủ công đã đủ, cần bỏ gán file sai trước. Dữ liệu cũ vượt giới hạn không được tự upload nguyên bộ: bỏ chọn file dư.
 
-Artwork có tên/chữ riêng phải khớp đủ chữ của một mẫu mới được tự upload; không sửa lỗi 1–2 ký tự của tên, các từ chung như family/home/welcome không tự xác nhận. Ảnh chụp chung nhiều mẫu hợp lệ của cùng artwork được chấp nhận khi đọc đủ từng nội dung.
+Artwork có tên/chữ riêng phải khớp đủ chữ của một mẫu mới được tự upload; không tự sửa lỗi 1–2 ký tự của tên, các từ chung như family/home/welcome không tự xác nhận. Ảnh chụp chung nhiều mẫu hợp lệ của cùng artwork được chấp nhận khi đọc đủ từng nội dung.
+
+**Lý do trên từng file (trang Album):** AI đọc được chữ gì, đã so bao nhiêu artwork, khớp đơn nào bao nhiêu % và vì sao chưa gán. Khi chọn artwork để hỏi, mẫu đã khớp chắc (≥ 90%) với một sản phẩm cùng mô tả (ví dụ ảnh của cùng món) được ưu tiên, để video không bị lọc mất.
+
+**Tên lệch đúng 1 chữ:** khi AI khớp từ 90% và một từ (từ 4 chữ cái, không tính số/ngày) chỉ lệch 1 ký tự thì được coi là khớp chữ: được gán, *Khớp hết* và tự động upload như thường. Chỗ lệch vẫn hiện để kiểm tra. Tên khác nhau thật chỉ 1 chữ (Erin/Eric) cũng sẽ lọt.
+
+**Chỉ quét đơn hoàn thiện:** đơn ở tab “QC Lỗi” không được đem so ảnh; app vẫn đọc danh sách đó để mở lại đơn đã upload, khi đơn hoàn thiện lại thì nhận media mới. Đơn thêm tay theo mã vẫn được giữ.
 
 Đơn còn media đã gán được ưu tiên ở đầu trang Media, kể cả khi không còn trong bản danh sách hàng chờ vừa đồng bộ. Đơn giữ lại theo lựa chọn được coi là ngoài hàng chờ tự động; app không tự suy ra trạng thái hiện tại của đơn.
 
@@ -251,3 +262,5 @@ Trong **Cài đặt → Khởi động & chạy ngầm**, bật tùy chọn rồ
 - **Khởi động cùng Windows/macOS**: app chạy khi đăng nhập máy. Khi bật cả hai tùy chọn, app khởi động ẩn trong tray/menu bar.
 
 Mặc định cả hai tùy chọn tắt. Chỉ đăng ký hoặc gỡ login item khi lưu lựa chọn; app không tự bật khi khởi chạy. Một instance duy nhất xử lý dữ liệu. Nếu tray lỗi, app vẫn mở cửa sổ và cho phép đóng bình thường.
+
+**Rà soát file còn sót** (nút ở trang Album, chạy tay, có tính phí): so lại mọi file chưa gán với toàn bộ artwork bằng model chọn ở Cài đặt → “Model rà soát” (để trống = model so ảnh). Model khác thì đọc lại chữ trên toàn bộ artwork đang chờ và các file đó (lưu lại, lần sau không trả phí đọc nữa), rồi mới so ảnh. Kết quả lưu như lượt so thường; trả lời “không khớp” không xoá kết quả khớp đã có.

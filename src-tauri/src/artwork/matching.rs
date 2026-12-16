@@ -84,7 +84,7 @@ impl Matching {
 
     /// Whether a match is sure enough to be uploaded without the user looking at it: the model is
     /// confident and, when the artwork carries names or other lettering, it read the same on the
-    /// product. A previously confirmed file has to pass too.
+    /// product, give or take one letter of one name. A previously confirmed file has to pass too.
     pub fn identity_verified(&self, sub_barcode: &str, media_id: &str) -> bool {
         let Some(ai) = &self.ai else {
             return false;
@@ -100,8 +100,57 @@ impl Matching {
             ai.verdict(&picture.sha, media_id)
                 .is_some_and(|v| v.matched && v.confidence >= AUTO_CONFIDENCE)
                 && ai.artwork_read(&picture.sha)
-                && same_lettering(ai.artwork_text(&picture.sha), ai.media_text(media_id))
+                && ai.media_read(media_id)
+                && {
+                    let art = ai.artwork_text(&picture.sha);
+                    let product = ai.media_text(media_id);
+                    // With the pictures this alike, one letter is taken as a reading slip.
+                    same_lettering(art, product)
+                        || personalization::one_letter_off(art, product).is_some()
+                }
         })
+    }
+
+    /// A sure match whose lettering differs by one letter of one word, as (artwork, product).
+    /// It is accepted, and the difference is still shown.
+    pub fn near_miss(&self, sub_barcode: &str, media_id: &str) -> Option<(String, String)> {
+        let ai = self.ai.as_ref()?;
+        let order = self
+            .orders
+            .iter()
+            .find(|o| o.order.sub_barcode == sub_barcode)?;
+        order.pictures.iter().find_map(|picture| {
+            let sure = ai
+                .verdict(&picture.sha, media_id)
+                .is_some_and(|v| v.matched && v.confidence >= AUTO_CONFIDENCE);
+            if !sure || !ai.artwork_read(&picture.sha) || !ai.media_read(media_id) {
+                return None;
+            }
+            personalization::one_letter_off(ai.artwork_text(&picture.sha), ai.media_text(media_id))
+        })
+    }
+
+    /// A cached positive AI verdict cannot override lettering read on both sides, except a
+    /// `near_miss`. Unknown readings remain reviewable; every artwork must
+    /// contradict it before we discard a match.
+    pub fn lettering_conflicts(&self, sub_barcode: &str, media_id: &str) -> bool {
+        let Some(ai) = &self.ai else {
+            return false;
+        };
+        let Some(order) = self
+            .orders
+            .iter()
+            .find(|o| o.order.sub_barcode == sub_barcode)
+        else {
+            return false;
+        };
+        !order.pictures.is_empty()
+            && self.near_miss(sub_barcode, media_id).is_none()
+            && ai.media_read(media_id)
+            && order.pictures.iter().all(|p| {
+                ai.artwork_read(&p.sha)
+                    && !same_lettering(ai.artwork_text(&p.sha), ai.media_text(media_id))
+            })
     }
 
     /// The model's matches and the user's confirmations, most confident first. `similarity` holds
@@ -113,6 +162,11 @@ impl Matching {
             .filter(|m| service::offered(m, &order.order.sub_barcode))
             .filter_map(|media| {
                 let id = &media.info.id;
+                if media.info.confirmed_sub_barcode.is_none()
+                    && self.lettering_conflicts(&order.order.sub_barcode, id)
+                {
+                    return None;
+                }
                 let best = self.ai.as_ref().and_then(|ai| {
                     order
                         .pictures
@@ -179,10 +233,12 @@ impl Matching {
     }
 }
 
-/// Artwork without names or other distinctive lettering has nothing to compare.
-fn same_lettering(artwork: &str, product: &str) -> bool {
-    !personalization::meaningful(&personalization::tokens(artwork))
-        || personalization::verify(&[artwork.to_owned()], product).is_some()
+/// Lettering must agree on both sides; a textless design cannot acquire a name on the product.
+pub(super) fn same_lettering(artwork: &str, product: &str) -> bool {
+    if !personalization::meaningful(&personalization::tokens(artwork)) {
+        return !personalization::meaningful(&personalization::tokens(product));
+    }
+    personalization::verify(&[artwork.to_owned()], product).is_some()
 }
 
 #[cfg(test)]
@@ -198,6 +254,16 @@ mod tests {
             "Dan Feist Extra Mile Award 2026 Jeff Haidex"
         ));
         assert!(!same_lettering(art, ""));
-        assert!(same_lettering("", "anything"));
+        assert!(!same_lettering("", "anything"));
+        assert!(same_lettering("", ""));
+    }
+
+    #[test]
+    fn same_theme_cannot_excuse_missing_or_added_lettering() {
+        assert!(!same_lettering("12 3 6 9 sold", "SOLID JAMIE SERHANT."));
+        assert!(!same_lettering("12 3 6 9 sold", "SOLD JAMIE SERHANT."));
+        assert!(!same_lettering("JAMIE SERHANT SOLD", "SOLD"));
+        assert!(same_lettering("GREG", "G GREG"));
+        assert!(same_lettering("NATE", "N NATE"));
     }
 }

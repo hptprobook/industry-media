@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
-import { Button, Card, Flex, Input, Skeleton, Tag, Switch, Tooltip, Typography } from "antd";
+import { App, Button, Card, Flex, Input, Skeleton, Tag, Switch, Tooltip, Typography } from "antd";
 import {
   SyncOutlined,
   CaretRightOutlined,
   PauseOutlined,
+  DeleteOutlined,
+  ReloadOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { useQueryClient } from "@tanstack/react-query";
@@ -14,6 +16,8 @@ import { QueryError } from "../../components/QueryError";
 import {
   useArtworkAddOrder,
   useArtworkAskAiNow,
+  useArtworkClean,
+  useArtworkRescan,
   useArtworkOverview,
   useArtworkSync,
   useConfig,
@@ -42,6 +46,38 @@ export function ArtworkSyncPanel() {
   const askNow = useArtworkAskAiNow();
   const waiting = config.data?.aiEnabled ? data?.aiWaiting : null;
   const pause = useSetQueuePaused();
+  const clean = useArtworkClean();
+  const rescan = useArtworkRescan();
+  const { modal, message } = App.useApp();
+  const failed = (e: unknown) =>
+    void message.error((e as { message?: string }).message ?? String(e), 8);
+  const confirmClean = () =>
+    modal.confirm({
+      title: "Dọn rác?",
+      content:
+        "Xoá câu trả lời AI của model cũ, của ảnh không còn, và ảnh tạm thừa. Đơn, file đã chọn và file đã upload giữ nguyên. Nếu đang quét, việc dọn chờ quét xong.",
+      okText: "Dọn",
+      cancelText: "Huỷ",
+      onOk: () =>
+        clean.mutate(undefined, {
+          onSuccess: (r) =>
+            void message.success(`Đã dọn ${r.answers} dữ liệu cũ và ${r.files} ảnh tạm`, 8),
+          onError: failed,
+        }),
+    });
+  const confirmRescan = () =>
+    modal.confirm({
+      title: "Quét lại toàn bộ artwork?",
+      content:
+        "Tải lại artwork, đọc lại và so lại mọi file chưa có đơn. Tốn request AI như quét lần đầu. Nếu đang quét, việc này chờ quét xong.",
+      okText: "Quét lại",
+      cancelText: "Huỷ",
+      onOk: () =>
+        rescan.mutate(undefined, {
+          onSuccess: () => void message.success("Đã xếp lượt quét lại artwork", 8),
+          onError: failed,
+        }),
+    });
   const queue = useJobsOverview().data?.find(
     (q) => q.category === "artwork_index",
   );
@@ -78,6 +114,12 @@ export function ArtworkSyncPanel() {
               })}
             />
           </div>
+          <Button icon={<ReloadOutlined />} loading={rescan.isPending} onClick={confirmRescan}>
+            Quét lại artwork
+          </Button>
+          <Button icon={<DeleteOutlined />} loading={clean.isPending} onClick={confirmClean}>
+            Dọn rác
+          </Button>
           {data?.syncing && queue && (
             <Button
               icon={queue.paused ? <CaretRightOutlined /> : <PauseOutlined />}
@@ -147,7 +189,7 @@ export function ArtworkSyncPanel() {
       {waiting && !data?.syncing && (
         <Flex className="artwork-automation-status" gap={8} align="center" wrap>
           <Typography.Text>
-            {waiting.pictures} ảnh đang chờ gom cho AI (đủ 30 ảnh hoặc sau 10 phút sẽ hỏi)
+            {waiting.pictures} ảnh đang chờ gom cho AI (đủ 30 ảnh hoặc sau 5 phút sẽ hỏi)
           </Typography.Text>
           <Button size="small" loading={askNow.isPending} onClick={() => askNow.mutate()}>
             Hỏi AI ngay
