@@ -194,7 +194,13 @@ outstanding downloads, the exact set of local files and artwork errors. Assignme
 across all queued orders, retaining manual choices and rejections, holding ties between different
 orders and leaving matches that do not pass `identity_verified` to the user.
 
-The complete upload list is frozen before the first upload. `commands::upload::execute_upload` reuses
+Albums are asked five at a time, the next starting as soon as any one ends (`describe::media`).
+While the scan runs, `automation::early` assigns again after each settled album; once five orders
+have every file settled in this run and verified, they are uploaded without waiting for the rest
+(2026-12-17). Nothing goes early while artwork is missing or failed. Orders sent early are skipped
+by the final batch.
+
+The remaining upload list is frozen before its first upload. `commands::upload::execute_upload` reuses
 receipts, approval, Telegram likes and local cleanup. Automatic uploads additionally refuse Review
 verdicts at the final remote check, before QC replacement or any upload. A failed order does not stop
 the rest. Cancellation/restart requires another full scan; exact remote names reconcile prior sends.

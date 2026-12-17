@@ -1,7 +1,9 @@
-//! A scan is a barrier: no assignment or upload until the entire pass has succeeded.
-//! The existing artwork worker owns the batch, so navigation cannot interrupt it and restarting
-//! the app always starts by scanning again. Upload receipts provide remote reconciliation.
-use std::collections::{BTreeMap, BTreeSet};
+//! A scan uploads as it goes: once `EARLY_BATCH` orders have every file settled (their albums all
+//! answered in this run) and verified, they are uploaded while the AI keeps reading other albums.
+//! The rest waits for the entire pass to succeed. The existing artwork worker owns the batch, so
+//! navigation cannot interrupt it and restarting the app always starts by scanning again. Upload
+//! receipts provide remote reconciliation.
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -17,6 +19,8 @@ use crate::upload::{self, Verdict};
 /// Queue refresh, indexing and batch upload must not change the order universe concurrently.
 pub static PIPELINE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static STATUS: Mutex<Option<BatchStatus>> = Mutex::new(None);
+/// Orders ready together before they are uploaded in the middle of a scan.
+pub const EARLY_BATCH: usize = 5;
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,11 +124,12 @@ pub async fn ready(db: &SqlitePool, before: &BTreeSet<String>) -> AppResult<bool
 pub fn defer() -> Outcome {
     set_phase(
         "waiting",
-        Some("Chờ tải/nhận diện xong rồi quét toàn bộ; chưa upload".into()),
+        Some("Chờ tải xong để chốt các đơn còn lại".into()),
     );
+    // The next run scans again (answers are kept), so it need not come too soon.
     Outcome::Defer {
         reason: "AUTOMATION_WAITING_FOR_MEDIA".into(),
-        delay: Duration::from_secs(5),
+        delay: Duration::from_secs(20),
     }
 }
 
@@ -297,12 +302,16 @@ async fn assign(db: &SqlitePool) -> AppResult<()> {
     Ok(())
 }
 
-pub async fn finish(state: &AppState, scanned: &BTreeSet<String>) -> AppResult<()> {
-    set_phase("assigning", None);
-    assign(&state.db).await?;
-    // Freeze the WHOLE upload list before the first request. Later arrivals await the next batch.
+/// Orders whose files are all verified, downloaded before the scan (`scanned`) and not among
+/// `unsettled` (still being asked about), leaving out those already `sent` in this run.
+async fn plan(
+    state: &AppState,
+    scanned: &BTreeSet<String>,
+    unsettled: &HashSet<String>,
+    sent: &BTreeSet<String>,
+) -> AppResult<Vec<(String, Vec<String>)>> {
     let checked = Matching::load(&state.db).await?;
-    let identity_ok: std::collections::HashSet<_> = checked
+    let identity_ok: HashSet<_> = checked
         .media
         .iter()
         .filter(|m| {
@@ -326,9 +335,10 @@ pub async fn finish(state: &AppState, scanned: &BTreeSet<String>) -> AppResult<(
             .await?
             .into_iter()
             .collect();
-    let batch: Vec<_> = orders
+    Ok(orders
         .into_iter()
         .filter(|o| o.files.iter().all(|f| identity_ok.contains(&f.media_id)))
+        .filter(|o| o.files.iter().all(|f| !unsettled.contains(&f.media_id)))
         .filter(|o| o.files.is_empty() || o.files.iter().any(|f| scanned.contains(&f.media_id)))
         .filter_map(|o| {
             o.pw_order_id.map(|pw| {
@@ -342,25 +352,27 @@ pub async fn finish(state: &AppState, scanned: &BTreeSet<String>) -> AppResult<(
                 )
             })
         })
+        .filter(|(pw, _)| !sent.contains(pw))
         .filter(|(pw, ids)| {
             (pending.contains(pw) && !ids.is_empty())
                 || (approval_retries.contains(pw) && ids.is_empty())
         })
-        .collect();
-    update(|s| s.planned_orders = batch.len());
-    audit::record(
-        &state.db,
-        Actor::System,
-        "automation.scan_completed",
-        None,
-        Some(&serde_json::json!({"orders": batch.len(), "status": status()})),
-    )
-    .await?;
+        .collect())
+}
+
+/// Uploads the orders one by one; false when automation was turned off on the way.
+async fn upload_batch(
+    state: &AppState,
+    batch: Vec<(String, Vec<String>)>,
+    sent: &mut BTreeSet<String>,
+) -> AppResult<bool> {
+    update(|s| s.planned_orders += batch.len());
     for (pw, ids) in batch {
         if !enabled(state).await {
             set_phase("stopped", None);
-            return Ok(());
+            return Ok(false);
         }
+        sent.insert(pw.clone());
         if upload::cancel::requested(&pw) {
             update(|s| s.finished_orders += 1);
             continue;
@@ -409,6 +421,69 @@ pub async fn finish(state: &AppState, scanned: &BTreeSet<String>) -> AppResult<(
             )
             .await?;
         }
+    }
+    update(|s| s.current_order = None);
+    Ok(true)
+}
+
+/// In the middle of a scan: uploads the settled orders once there are `EARLY_BATCH` of them.
+/// Artwork that failed to download stops the whole batch at the end, so nothing goes early then.
+pub async fn early(
+    state: &AppState,
+    scanned: &BTreeSet<String>,
+    unsettled: &HashSet<String>,
+    sent: &mut BTreeSet<String>,
+) -> AppResult<()> {
+    if !enabled(state).await {
+        return Ok(());
+    }
+    let counts = store::counts(&state.db).await?;
+    if counts.pictures_waiting > 0
+        || counts.pictures_failed > 0
+        || counts.pictures_unsupported > 0
+        || counts.orders_without_artwork > 0
+    {
+        return Ok(());
+    }
+    assign(&state.db).await?;
+    let batch = plan(state, scanned, unsettled, sent).await?;
+    if batch.len() < EARLY_BATCH {
+        return Ok(());
+    }
+    audit::record(
+        &state.db,
+        Actor::System,
+        "automation.early_batch",
+        None,
+        Some(&serde_json::json!({"orders": batch.len(), "unsettled": unsettled.len()})),
+    )
+    .await?;
+    if upload_batch(state, batch, sent).await? {
+        set_phase("scanning", None);
+    }
+    Ok(())
+}
+
+pub async fn finish(
+    state: &AppState,
+    scanned: &BTreeSet<String>,
+    sent: &BTreeSet<String>,
+) -> AppResult<()> {
+    set_phase("assigning", None);
+    assign(&state.db).await?;
+    // Freeze the WHOLE upload list before the first request. Later arrivals await the next batch.
+    let mut sent = sent.clone();
+    let batch = plan(state, scanned, &HashSet::new(), &sent).await?;
+    audit::record(
+        &state.db,
+        Actor::System,
+        "automation.scan_completed",
+        None,
+        Some(&serde_json::json!({"orders": batch.len(), "early": sent.len(), "status": status()})),
+    )
+    .await?;
+    if !upload_batch(state, batch, &mut sent).await? {
+        return Ok(());
     }
     update(|s| {
         s.phase = "done".into();

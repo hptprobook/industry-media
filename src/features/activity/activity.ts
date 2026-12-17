@@ -37,7 +37,7 @@ export interface ActivityInput {
 
 const PHASES: Record<string, string> = {
   waiting: "Chờ tải xong media",
-  scanning: "Đang quét toàn bộ",
+  scanning: "Đang quét, đủ 5 đơn là upload",
   assigning: "Đang gán file vào đơn",
   uploading: "Đang upload",
   done: "Xong đợt gần nhất",

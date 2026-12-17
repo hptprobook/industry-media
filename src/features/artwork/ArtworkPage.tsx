@@ -1,5 +1,5 @@
 import { MediaGallery } from "../../components/MediaGallery";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { backend } from "../../services/backend";
 import {
@@ -166,7 +166,7 @@ function OrderList() {
       {list.shown.map(({ item, gone }) =>
         gone ? (
           <div key={item.order.subBarcode} className="order-gone" aria-disabled>
-            <span className="order-gone-label">Đã upload hoặc bỏ · rời danh sách khi cập nhật</span>
+            <span className="order-gone-label">Đã upload hoặc bỏ</span>
             <OrderCard
               item={item}
               reading={false}
@@ -191,26 +191,18 @@ function OrderList() {
         ),
       )}
       {pager && <Flex justify="end">{pager}</Flex>}
-      {(list.added > 0 || list.gone > 0) && (
-        <Button type="primary" shape="round" className="list-update" onClick={list.refresh}>
-          {[
-            "Refresh list",
-            list.added > 0 && `${list.added} đơn mới`,
-            list.gone > 0 && `${list.gone} đơn xong`,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </Button>
-      )}
     </Flex>
   );
 }
 
 /**
  * Keeps the order of the cards still while the user works through them: an order that was
- * uploaded or removed stays in its place, greyed, and new orders wait, until the user asks for the
- * new list or changes page or filter. Orders still in the list show their latest state.
+ * uploaded or removed stays in its place, greyed, and new orders wait. The new list is taken by
+ * itself once the mouse, wheel and keyboard have been still for a moment, or at once on a change of
+ * page or filter, so a card never moves under a click. Orders still in the list show their latest state.
  */
+const IDLE_BEFORE_UPDATE_MS = 2500;
+
 function useStableOrders(fresh: ArtworkOrderMatch[] | undefined, scope: string) {
   const [frozen, setFrozen] = useState<{ scope: string; items: ArtworkOrderMatch[] } | null>(null);
   const [wanted, setWanted] = useState(true);
@@ -230,13 +222,22 @@ function useStableOrders(fresh: ArtworkOrderMatch[] | undefined, scope: string) 
     const now = current.get(old.order.subBarcode);
     return now ? { item: now, gone: false } : { item: old, gone: !!fresh };
   });
-  const keptCodes = new Set(kept.map((item) => item.order.subBarcode));
-  return {
-    shown,
-    added: (fresh ?? []).filter((item) => !keptCodes.has(item.order.subBarcode)).length,
-    gone: shown.filter((entry) => entry.gone).length,
-    refresh: () => setWanted(true),
-  };
+  const pending = !!fresh && !!frozen && codes(frozen.items) !== codes(fresh);
+  useEffect(() => {
+    if (!pending) return;
+    let timer = window.setTimeout(() => setWanted(true), IDLE_BEFORE_UPDATE_MS);
+    const busy = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setWanted(true), IDLE_BEFORE_UPDATE_MS);
+    };
+    const events = ["pointermove", "pointerdown", "wheel", "keydown"] as const;
+    events.forEach((name) => window.addEventListener(name, busy, { passive: true }));
+    return () => {
+      window.clearTimeout(timer);
+      events.forEach((name) => window.removeEventListener(name, busy));
+    };
+  }, [pending]);
+  return { shown, refresh: () => setWanted(true) };
 }
 
 function OrderCard({

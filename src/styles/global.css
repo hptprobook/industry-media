@@ -1534,7 +1534,7 @@ body,
 .settings-actions {
   grid-column: 1 / -1;
 }
-/* An order that left the list stays in place until the user refreshes it. */
+/* An order that left the list stays in place until the list updates while the user is idle. */
 .order-gone {
   position: relative;
   opacity: 0.45;
@@ -1554,12 +1554,4 @@ body,
   color: #fff;
   font-size: 12px;
   font-weight: 600;
-}
-.list-update.ant-btn {
-  position: fixed;
-  z-index: 30;
-  bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
-  box-shadow: 0 8px 24px rgba(47, 58, 79, 0.28);
 }

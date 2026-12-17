@@ -4,6 +4,7 @@ const LABELS: Record<string, string> = {
   "packaging.manual_upload": "Upload thủ công album đóng gói",
   "telegram.workflow_changed": "Đổi loại xử lý group Telegram",
   "automation.assigned": "Tự động gán media vào đơn",
+  "automation.early_batch": "Đủ đơn chắc chắn, upload sớm",
   "automation.scan_completed": "Đã quét toàn bộ, chốt đợt upload",
   "automation.upload_failed": "Upload tự động cần xử lý",
   "automation.finished": "Hoàn tất đợt tự động",

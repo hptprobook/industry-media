@@ -2,7 +2,7 @@
 //! that is new, make the previews of the downloaded photos and videos, then ask the AI which of
 //! them belong to which order. This computer recognises nothing itself.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -359,7 +359,12 @@ pub struct ArtworkSyncHandler {
 }
 
 impl ArtworkSyncHandler {
-    async fn sync(&self, progress: &Progress, automatic: bool) -> Result<(), Outcome> {
+    async fn sync(
+        &self,
+        progress: &Progress,
+        automatic: bool,
+        scan: impl Fn(super::describe::Scan),
+    ) -> Result<(), Outcome> {
         let fail = |code: &str| Outcome::Fail(code.into());
         let config =
             crate::config::store::load_or_init(&self.config_file).map_err(|e| fail(e.code()))?;
@@ -401,6 +406,7 @@ impl ArtworkSyncHandler {
             automatic,
             |step| progress.step(step),
             |p| progress.set(p),
+            scan,
         )
         .await
         .map_err(|error| {
@@ -423,19 +429,63 @@ impl JobHandler for ArtworkSyncHandler {
         let state = self.app.state::<crate::core::AppState>();
         let automatic = super::automation::enabled(&state).await;
         let _status = super::automation::RunGuard::new(automatic);
+        // Downloads still running do not hold the scan back: albums not fully downloaded are left
+        // for the next run, and only the final batch waits for them (`after_scan`).
         if automatic {
-            match super::automation::work_pending(&self.db).await {
-                Ok(true) => return super::automation::defer(),
-                Err(error) => return Outcome::Fail(error.code().into()),
-                Ok(false) => {}
-            }
             super::automation::set_phase("scanning", None);
         }
         let before = match super::automation::downloaded_ids(&self.db).await {
             Ok(ids) => ids,
             Err(error) => return Outcome::Fail(error.code().into()),
         };
-        if let Err(outcome) = self.sync(progress, automatic).await {
+        // Albums settled during the scan go to `early`, which uploads every `EARLY_BATCH` orders.
+        let (settled, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let scan = async move {
+            self.sync(progress, automatic, |event| {
+                let _ = settled.send(event);
+            })
+            .await
+        };
+        let feed = async {
+            let mut unsettled: Option<HashSet<String>> = None;
+            let mut sent = BTreeSet::new();
+            let mut failed = None;
+            while let Some(first) = events.recv().await {
+                let mut next = Some(first);
+                // Albums that finished while an upload ran are taken together.
+                while let Some(event) = next {
+                    match event {
+                        super::describe::Scan::Asking(ids) => {
+                            unsettled = Some(ids.into_iter().collect())
+                        }
+                        super::describe::Scan::Answered(ids) => {
+                            if let Some(open) = &mut unsettled {
+                                ids.iter().for_each(|id| {
+                                    open.remove(id);
+                                });
+                            }
+                        }
+                    }
+                    next = events.try_recv().ok();
+                }
+                let Some(open) = &unsettled else { continue };
+                if !automatic || failed.is_some() {
+                    continue;
+                }
+                if let Err(error) = super::automation::early(&state, &before, open, &mut sent).await
+                {
+                    tracing::warn!(%error, "early upload stopped");
+                    failed = Some(error);
+                }
+            }
+            (sent, failed)
+        };
+        let (scanned, (sent, early_failed)) = tokio::join!(scan, feed);
+        if let Some(error) = early_failed {
+            super::automation::set_phase("error", Some(error.to_string()));
+            return Outcome::Fail(error.code().into());
+        }
+        if let Err(outcome) = scanned {
             if automatic {
                 super::automation::set_phase(
                     "error",
@@ -460,7 +510,7 @@ impl JobHandler for ArtworkSyncHandler {
             match super::automation::after_scan(
                 &self.db,
                 &before,
-                super::automation::finish(&state, &before),
+                super::automation::finish(&state, &before, &sent),
             )
             .await
             {

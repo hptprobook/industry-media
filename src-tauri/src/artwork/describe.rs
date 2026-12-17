@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use futures_util::future::join_all;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use sqlx::SqlitePool;
@@ -30,6 +31,8 @@ const ARTWORK_BATCH: usize = 10;
 /// Files of one album described in one question; a Telegram album holds at most ten.
 const ALBUM_BATCH: usize = 10;
 const PARALLEL: usize = 3;
+/// Albums asked about at once. Each is its own question, so one slow album holds back no other.
+const ALBUMS_AT_ONCE: usize = 5;
 /// Design descriptions in one matching question; more are split over several.
 const DESIGNS_PER_TEXT: usize = 40;
 /// Designs per file that are checked with pictures, best first.
@@ -608,39 +611,61 @@ pub struct Shared<'a> {
     pub described: &'a HashMap<String, Profile>,
 }
 
-/// Describes, then matches, every album that has a file with a design not answered yet.
+/// What the media part of a scan has settled, so automatic upload can start before it ends.
+pub enum Scan {
+    /// The media still to be asked about in this run.
+    Asking(Vec<String>),
+    /// An album whose files have all been answered.
+    Answered(Vec<String>),
+}
+
+/// Whether some file of the album has a design it was not asked about yet.
+pub fn asks(shared: &Shared<'_>, files: &[File<'_>]) -> bool {
+    files.iter().any(|f| {
+        !ai::designs_for(shared.references, f.item, shared.done)
+            .1
+            .is_empty()
+    })
+}
+
+/// Describes, then matches, every album that has a file with a design not answered yet,
+/// `ALBUMS_AT_ONCE` at a time; the next album starts as soon as any one is done.
 pub async fn media(
     shared: &Shared<'_>,
     albums: &[Vec<File<'_>>],
     tally: &mut Tally,
+    answered: impl Fn(&[File<'_>]),
     progress: impl Fn(usize),
 ) -> Result<(), IndexError> {
-    let waiting: Vec<&Vec<File>> = albums
-        .iter()
-        .filter(|files| {
-            files
-                .iter()
-                .any(|f| !ai::designs_for(shared.references, f.item, shared.done).1.is_empty())
-        })
-        .collect();
-    for (step, group) in waiting.chunks(PARALLEL).enumerate() {
+    let waiting: Vec<&Vec<File>> = albums.iter().filter(|files| asks(shared, files)).collect();
+    let mut queue = waiting.iter().copied();
+    let mut asked = FuturesUnordered::new();
+    asked.extend(
+        queue
+            .by_ref()
+            .take(ALBUMS_AT_ONCE)
+            .map(|files| asked_album(shared, files)),
+    );
+    let mut finished = 0;
+    while let Some((answer, files)) = asked.next().await {
+        asked.extend(queue.next().map(|files| asked_album(shared, files)));
+        // Answers are saved as they come, so the albums still asking are simply asked again later.
+        tally.add(answer?);
+        answered(files);
+        finished += 1;
+        progress(finished * 100 / waiting.len().max(1));
         if tally.unusable() {
             break;
         }
-        let answers = join_all(group.iter().map(|files| album(shared, files))).await;
-        let mut fatal = None;
-        for answer in answers {
-            match answer {
-                Ok(counted) => tally.add(counted),
-                Err(error) => fatal = Some(error),
-            }
-        }
-        if let Some(error) = fatal {
-            return Err(error);
-        }
-        progress(((step + 1) * PARALLEL * 100 / waiting.len().max(1)).min(100));
     }
     Ok(())
+}
+
+async fn asked_album<'s, 'f>(
+    shared: &Shared<'_>,
+    files: &'s [File<'f>],
+) -> (Result<Tally, IndexError>, &'s [File<'f>]) {
+    (album(shared, files).await, files)
 }
 
 /// One album: describes the files that need it, compares the descriptions with every design still

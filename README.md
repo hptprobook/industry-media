@@ -4,7 +4,7 @@
 nhận diện đơn hàng và upload vào hệ thống Industry qua HTTPS.
 
 > **Trạng thái:** đã có Telegram, so ảnh bằng AI (ViLao), gán đơn, upload và Pending Approval.
-> Có chế độ tự động theo đợt: quét toàn bộ xong mới gán và upload; chưa kiểm chứng chế độ này trên server thật.
+> Có chế độ tự động theo đợt: AI duyệt 5 album cùng lúc, cứ đủ 5 đơn chắc chắn là upload luôn, phần còn lại upload khi quét xong; chưa kiểm chứng chế độ này trên server thật.
 > Xem [ROADMAP.md](ROADMAP.md).
 
 ## Có gì ở Phase 01

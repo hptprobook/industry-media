@@ -1128,6 +1128,7 @@ pub(super) fn designs_for<'a>(
 
 /// Describes and matches what the active model has not seen yet (see `describe`). Every answer is
 /// saved at once, so an interrupted run continues where it stopped.
+#[allow(clippy::too_many_arguments)]
 pub async fn index(
     db: &SqlitePool,
     cache: &Path,
@@ -1136,6 +1137,7 @@ pub async fn index(
     verify_names: bool,
     step: impl Fn(&str),
     progress: impl Fn(u8),
+    scan: impl Fn(describe::Scan),
 ) -> Result<(), IndexError> {
     let model = ai.model.as_str();
     let replaced = super::reset::forget_replaced(db).await?;
@@ -1247,10 +1249,32 @@ pub async fn index(
         designs: &designs,
         described: &described,
     };
+    let settled: HashSet<&str> = albums
+        .iter()
+        .filter(|files| !describe::asks(&shared, files))
+        .flatten()
+        .map(|f| f.item.info.id.as_str())
+        .collect();
+    // Media of albums not fully downloaded yet are not asked now, so they are not settled either.
+    scan(describe::Scan::Asking(
+        media
+            .iter()
+            .map(|m| m.info.id.clone())
+            .filter(|id| !settled.contains(id.as_str()))
+            .collect(),
+    ));
     step("AI đọc ảnh/video và so với artwork");
-    describe::media(&shared, &albums, &mut tally, |p| {
-        progress(u8::try_from(p.min(100)).unwrap_or(100));
-    })
+    describe::media(
+        &shared,
+        &albums,
+        &mut tally,
+        |files| {
+            scan(describe::Scan::Answered(
+                files.iter().map(|f| f.item.info.id.clone()).collect(),
+            ));
+        },
+        |p| progress(u8::try_from(p.min(100)).unwrap_or(100)),
+    )
     .await?;
     progress(100);
     // A model that never answers usefully (for example one without vision) must be reported.
