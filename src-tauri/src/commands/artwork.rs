@@ -58,6 +58,7 @@ pub async fn artwork_overview(state: State<'_, AppState>) -> AppResult<ArtworkOv
 /// Asks the AI about the waiting media without waiting for more.
 #[tauri::command]
 pub async fn artwork_ask_ai_now(state: State<'_, AppState>) -> AppResult<()> {
+    crate::artwork::describe::try_again();
     waiting::ask_now(&state.db).await?;
     sync::request_follow_up_sync(&state.db).await?;
     state.jobs.wake();
@@ -74,6 +75,7 @@ pub async fn artwork_clean(state: State<'_, AppState>) -> AppResult<reset::Clean
 /// Downloads, reads and compares every artwork again. Paid. Waits like `artwork_clean`.
 #[tauri::command]
 pub async fn artwork_rescan(state: State<'_, AppState>) -> AppResult<()> {
+    crate::artwork::describe::try_again();
     let pipeline = automation::PIPELINE.lock().await;
     reset::forget_artworks(&state.db).await?;
     drop(pipeline);

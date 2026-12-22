@@ -217,6 +217,12 @@ Chưa kiểm chứng trên máy Ubuntu thật.
 
 GitHub Actions (`.github/workflows/windows.yml`) build file cài NSIS khi push lên `main` (trừ khi chỉ đổi tài liệu), hoặc bấm *Run workflow*. Tải file `.exe` ở [Releases](https://github.com/hptprobook/industry-media/releases/latest) (không cần đăng nhập), hoặc ở trang lần chạy, mục *Artifacts* → `industry-media-windows`. File chưa ký số. Trên Windows, bộ cài cần Windows 10 1703 trở lên và kèm sẵn FFmpeg 8.1.2 bản LGPL (`ffmpeg/NOTICE.md` trong thư mục cài), không cần cài thêm hay chỉnh `PATH`.
 
+## Bản cài macOS
+
+Cùng workflow trên build file `.dmg` universal (Apple Silicon và Intel) và đính vào cùng release. App chỉ ký ad-hoc, chưa notarize: kéo vào Applications, nếu macOS chặn thì vào *System Settings → Privacy & Security* và chọn *Open Anyway*. Xử lý video cần FFmpeg (`brew install ffmpeg`).
+
+Chưa kiểm chứng trên máy Mac thật.
+
 ## Nhận diện ảnh đóng gói
 
 1. Tại **Telegram**, bật theo dõi group và chọn **Xử lý ảnh → Ảnh đóng gói**.

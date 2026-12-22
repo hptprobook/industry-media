@@ -1,5 +1,5 @@
-# Builds the Windows and Ubuntu installers. They are not signed, and passing here does not mean the
-# app was tried on a real machine.
+# Builds the Windows, Ubuntu and macOS installers. None has a publisher signature (macOS is only
+# ad-hoc signed), and passing here does not mean the app was tried on a real machine.
 name: Installers
 
 on:
@@ -108,9 +108,35 @@ jobs:
           path: src-tauri/target/release/bundle/deb/*.deb
           if-no-files-found: error
 
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm install -g pnpm@11.13.0
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm tauri build --target universal-apple-darwin --bundles dmg
+        env:
+          # Ad-hoc signature: without any signature Apple Silicon reports the app as damaged.
+          APPLE_SIGNING_IDENTITY: "-"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: industry-media-macos
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
   release:
-    needs: [build, ubuntu]
-    # A broken Ubuntu build must not hold back the Windows installer.
+    needs: [build, ubuntu, macos]
+    # A broken Ubuntu or macOS build must not hold back the Windows installer.
     if: ${{ !cancelled() && needs.build.result == 'success' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
@@ -126,7 +152,7 @@ jobs:
           --repo "$GITHUB_REPOSITORY"
           --target "$GITHUB_SHA"
           --title "Build $GITHUB_RUN_NUMBER"
-          --notes "Unsigned installers: .exe for Windows, .deb for Ubuntu 22.04 or newer (x86_64). Not tried on a real machine."
+          --notes "Unsigned installers: .exe for Windows, .deb for Ubuntu 22.04 or newer (x86_64), .dmg for macOS (Apple Silicon and Intel; ad-hoc signed, not notarized, needs FFmpeg from Homebrew for video). Not tried on a real machine."
           --latest
         env:
           GH_TOKEN: ${{ github.token }}

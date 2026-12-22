@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{LazyLock, Mutex};
 
 use futures_util::future::join_all;
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -35,10 +36,36 @@ const PARALLEL: usize = 3;
 const ALBUMS_AT_ONCE: usize = 5;
 /// Design descriptions in one matching question; more are split over several.
 const DESIGNS_PER_TEXT: usize = 40;
-/// Designs per file that are checked with pictures, best first.
-const CANDIDATES: usize = 3;
+/// Designs per file that are checked with pictures, best first. Each check is a paid picture
+/// question.
+const CANDIDATES: usize = 2;
+/// Times one picture may be left without a usable answer before it is no longer asked about.
+const MAX_TRIES: u8 = 2;
 /// Characters of the sha that name a design in the matching question.
 const SHORT_ID: usize = 10;
+
+/// Unusable answers per model and picture since the app started. Without a limit the same
+/// question is paid for again on every scan.
+static TRIES: LazyLock<Mutex<HashMap<(String, String), u8>>> = LazyLock::new(Default::default);
+
+fn left_unanswered(model: &str, key: String) {
+    let mut tries = TRIES.lock().unwrap();
+    let count = tries.entry((model.to_string(), key)).or_default();
+    *count = count.saturating_add(1);
+}
+
+fn given_up(model: &str, key: &str) -> bool {
+    TRIES
+        .lock()
+        .unwrap()
+        .get(&(model.to_string(), key.to_string()))
+        .is_some_and(|count| *count >= MAX_TRIES)
+}
+
+/// Asking by hand tries everything again.
+pub fn try_again() {
+    TRIES.lock().unwrap().clear();
+}
 
 /// What a picture shows, in the same words for an artwork sheet and a product.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -450,6 +477,7 @@ async fn keep(
         Ok(profiles) => {
             for (key, profile) in keys.iter().zip(profiles) {
                 let Some(profile) = profile else {
+                    left_unanswered(model, key.clone());
                     tally.failed += 1;
                     continue;
                 };
@@ -460,6 +488,8 @@ async fn keep(
             Ok(())
         }
         Err(AiError::BadAnswer) => {
+            keys.iter()
+                .for_each(|key| left_unanswered(model, key.clone()));
             tally.failed += 1;
             Ok(())
         }
@@ -487,7 +517,7 @@ pub async fn artworks(
     let mut todo: Vec<(String, String)> = Vec::new();
     for reference in references {
         let key = ai::art_key(&reference.sha256);
-        if known.contains_key(&key) || todo.iter().any(|(k, _)| *k == key) {
+        if known.contains_key(&key) || given_up(model, &key) || todo.iter().any(|(k, _)| *k == key) {
             continue;
         }
         if let Some(picture) = ai::artwork_picture(cache, &reference.sha256, ai::SIDE).await {
@@ -622,6 +652,9 @@ pub enum Scan {
 /// Whether some file of the album has a design it was not asked about yet.
 pub fn asks(shared: &Shared<'_>, files: &[File<'_>]) -> bool {
     files.iter().any(|f| {
+        if given_up(&shared.ai.model, &ai::media_key(&f.item.info.id)) {
+            return false;
+        }
         !ai::designs_for(shared.references, f.item, shared.done)
             .1
             .is_empty()
@@ -695,7 +728,7 @@ async fn album(shared: &Shared<'_>, files: &[File<'_>]) -> Result<Tally, IndexEr
         let key = ai::media_key(&file.item.info.id);
         if let Some(profile) = shared.described.get(&key) {
             known.insert(key, profile.clone());
-        } else if let Some(picture) = pictures.first() {
+        } else if let Some(picture) = pictures.first().filter(|_| !given_up(model, &key)) {
             todo.push((key, picture.clone()));
         }
     }
@@ -748,6 +781,9 @@ async fn album(shared: &Shared<'_>, files: &[File<'_>]) -> Result<Tally, IndexEr
         if category(&profile.category) == PACKAGING {
             continue;
         }
+        if given_up(model, &ai::media_key(&file.item.info.id)) {
+            continue;
+        }
         let (wanted, unanswered) = ai::designs_for(shared.references, file.item, shared.done);
         let designs: Vec<&str> = wanted
             .iter()
@@ -770,52 +806,38 @@ async fn album(shared: &Shared<'_>, files: &[File<'_>]) -> Result<Tally, IndexEr
     }
     let design_category = |sha: &str| design_category(shared, sha);
 
-    // First the designs of the file's own product line, then, for a file still without a match,
-    // the others: nothing is left out, but unrelated orders are only read when needed.
+    // Only designs of the file's own product line are read and checked. Every other order used to
+    // be compared too whenever a file had no match, which paid again for each leftover on every
+    // new order. A file of no known line is still compared with everything, and the review button
+    // still looks at all designs.
+    let lines: HashSet<&str> = shared
+        .references
+        .iter()
+        .map(|r| design_category(&r.sha256))
+        .collect();
     let first: Vec<Vec<&str>> = open
         .iter()
         .map(|o| {
-            let same: Vec<&str> = o
-                .designs
+            if o.category == OTHER || !lines.contains(o.category) {
+                return o.designs.clone();
+            }
+            o.designs
                 .iter()
                 .copied()
-                .filter(|sha| o.category != OTHER && design_category(sha) == o.category)
-                .collect();
-            if same.is_empty() {
-                o.designs.clone()
-            } else {
-                same
-            }
+                .filter(|sha| design_category(sha) == o.category)
+                .collect()
         })
         .collect();
     let mut state: Vec<Outcome> = (0..open.len()).map(|_| Outcome::default()).collect();
     // Designs confirmed for a file of this album, tried first for its other files.
     let mut hits: Vec<&str> = Vec::new();
     for pass in 0..2 {
-        let wanted: Vec<Vec<&str>> = open
-            .iter()
-            .enumerate()
-            .map(|(i, o)| {
-                if !state[i].pending() {
-                    return Vec::new();
-                }
-                if pass == 0 {
-                    first[i].clone()
-                } else {
-                    o.designs
-                        .iter()
-                        .copied()
-                        .filter(|sha| !first[i].contains(sha))
-                        .collect()
-                }
-            })
-            .collect();
-        // With nothing left to compare, a pass still tries the designs confirmed for other files
-        // of the album, such as the photo matched after its video was looked at.
-        let ranked = if wanted.iter().all(Vec::is_empty) {
-            vec![(HashSet::new(), Vec::new()); open.len()]
+        // The second pass compares nothing new: it tries the designs confirmed for other files of
+        // the album, such as the photo matched after its video was looked at.
+        let ranked = if pass == 0 && !first.iter().all(Vec::is_empty) {
+            rank(shared, &open, &first, &mut tally).await?
         } else {
-            rank(shared, &open, &wanted, &mut tally).await?
+            vec![(HashSet::new(), Vec::new()); open.len()]
         };
         for (i, (compared, named)) in ranked.into_iter().enumerate() {
             let o = &open[i];
@@ -945,9 +967,10 @@ async fn album(shared: &Shared<'_>, files: &[File<'_>]) -> Result<Tally, IndexEr
         }
     }
 
-    for (o, s) in open.iter().zip(&state) {
+    for ((o, s), own) in open.iter().zip(&state).zip(&first) {
         // A check without a usable answer leaves the file to be asked about again.
         if s.unsettled {
+            left_unanswered(model, ai::media_key(o.id));
             continue;
         }
         let given: HashSet<&str> = s.verdicts.iter().map(|v| v.0).collect();
@@ -955,18 +978,25 @@ async fn album(shared: &Shared<'_>, files: &[File<'_>]) -> Result<Tally, IndexEr
         for (sha, matched, confidence, reason) in &s.verdicts {
             save_pair(&mut tx, sha, o.id, model, *matched, *confidence, reason).await?;
         }
+        let mut missing = false;
         for sha in o.designs.iter().filter(|sha| !given.contains(*sha)) {
             let reason = if s.compared.contains(sha) {
                 "Mô tả (JSON) không giống, chưa so bằng hình."
             } else if s.found {
                 "Không so: file đã được xác nhận khớp artwork khác."
+            } else if !own.contains(sha) {
+                "Không so: khác dòng sản phẩm."
             } else {
                 // Its text question had no usable answer: asked again next time.
+                missing = true;
                 continue;
             };
             save_pair(&mut tx, sha, o.id, model, false, 0.0, reason).await?;
         }
         tx.commit().await?;
+        if missing {
+            left_unanswered(model, ai::media_key(o.id));
+        }
     }
     Ok(tally)
 }
@@ -1223,6 +1253,15 @@ mod tests {
         assert!(hint("COLUMNS").contains("laid flat"));
         assert_eq!(category("packaging"), "PACKAGING");
         assert_eq!(hint("OTHER"), "");
+    }
+
+    #[test]
+    fn stops_asking_after_repeated_unusable_answers() {
+        left_unanswered("limit-test", "media:x".into());
+        assert!(!given_up("limit-test", "media:x"));
+        left_unanswered("limit-test", "media:x".into());
+        assert!(given_up("limit-test", "media:x"));
+        assert!(!given_up("another-model", "media:x"));
     }
 
     #[test]

@@ -143,13 +143,15 @@ Recognition is done by the ViLao vision model only ([ADR 0019](adr/0019-vilao-vi
   waits for other albums. Descriptions are JSON in one schema (`Profile`: product type, shape, layout,
   exact lettering, counts, motifs, colours, summary), saved per model and prompt `VERSION` in
   `ai_profiles` (migration 29), lettering copied to `ai_reads`. Matching compares descriptions only
-  (text, at most 40 designs per question, sha prefixes as ids) for at most 3 candidates per file; a
+  (text, at most 40 designs per question, sha prefixes as ids) for at most 2 candidates per file; a
   candidate is taken only when the model, shown that design beside the file, confirms it, and the
   confidence saved is that check's. Designs compared but not confirmed are saved as not matching.
   Version 2: each description has a product line (`category`: CLOCK, COLUMNS, TABLE DECORS, GLASS,
   FIRE ROASTED, BOOKEND, WIND CHIME, STAKE, SIGN, OTHER). An artwork takes it from the first words of
   its order's SKU (`category_of_sku`), a file from the model. Text matching compares a file with
-  designs of its own line first and with the others only when no candidate is confirmed. The picture
+  designs of its own line only (with all of them when the file is OTHER or no design has its line);
+  the rest are saved as not matching, and the review button still looks at them. A picture left
+  without a usable answer twice is not asked about again until the app restarts or the user asks. The picture
   check is told what to ignore for the line (`hint`: clock hands, column panels laid flat, glass
   colour codes, torch colours, chime bells, stakes, bases), and production hardware never counts as a
   difference. A design confirmed for one file of an album is tried first for its other files.
